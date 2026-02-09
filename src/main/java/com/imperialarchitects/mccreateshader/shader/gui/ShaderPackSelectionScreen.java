@@ -1,0 +1,183 @@
+package com.imperialarchitects.mccreateshader.shader.gui;
+
+import com.imperialarchitects.mccreateshader.shader.ShaderPackManager;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.ObjectSelectionList;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
+
+import java.util.List;
+
+/**
+ * GUI screen for selecting and managing shader packs.
+ * Accessible from the video settings or a keybind.
+ *
+ * Features:
+ * - Lists all detected shader packs from shaderpacks/ directory
+ * - Shows currently active pack
+ * - Apply/Reload/Off buttons
+ * - Shader pack info display
+ */
+public class ShaderPackSelectionScreen extends Screen {
+
+    private final Screen parentScreen;
+    private ShaderPackList packList;
+    private Button applyButton;
+    private Button reloadButton;
+    private String selectedPackName = "";
+
+    public ShaderPackSelectionScreen(Screen parentScreen) {
+        super(Component.literal("Shader Packs"));
+        this.parentScreen = parentScreen;
+    }
+
+    @Override
+    protected void init() {
+        ShaderPackManager manager = ShaderPackManager.getInstance();
+        manager.scanShaderPacks();
+
+        selectedPackName = manager.getActivePackName();
+
+        // Pack list
+        packList = new ShaderPackList(manager.getAvailablePacks());
+        addWidget(packList);
+
+        // Buttons
+        int buttonY = this.height - 28;
+        int buttonWidth = 80;
+        int centerX = this.width / 2;
+
+        applyButton = addRenderableWidget(Button.builder(
+                Component.literal("Apply"), button -> applyShaderPack())
+                .bounds(centerX - buttonWidth - 84, buttonY, buttonWidth, 20)
+                .build());
+
+        reloadButton = addRenderableWidget(Button.builder(
+                Component.literal("Reload"), button -> reloadShaderPack())
+                .bounds(centerX - buttonWidth / 2, buttonY, buttonWidth, 20)
+                .build());
+
+        addRenderableWidget(Button.builder(
+                Component.literal("Off"), button -> disableShaders())
+                .bounds(centerX + 4, buttonY, buttonWidth, 20)
+                .build());
+
+        addRenderableWidget(Button.builder(
+                CommonComponents.GUI_DONE, button -> onClose())
+                .bounds(centerX + buttonWidth + 8, buttonY, buttonWidth, 20)
+                .build());
+
+        updateButtonStates();
+    }
+
+    @Override
+    public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+        renderBackground(guiGraphics);
+        packList.render(guiGraphics, mouseX, mouseY, partialTick);
+
+        guiGraphics.drawCenteredString(this.font, this.title, this.width / 2, 8, 0xFFFFFF);
+
+        // Show active pack info
+        ShaderPackManager manager = ShaderPackManager.getInstance();
+        String activeInfo = manager.isShadersActive()
+                ? "Active: " + manager.getActivePackName()
+                : "Shaders: Off";
+        guiGraphics.drawCenteredString(this.font, activeInfo, this.width / 2, 20, 0xAAAAAA);
+
+        super.render(guiGraphics, mouseX, mouseY, partialTick);
+    }
+
+    @Override
+    public void onClose() {
+        this.minecraft.setScreen(parentScreen);
+    }
+
+    private void applyShaderPack() {
+        if (!selectedPackName.isEmpty()) {
+            ShaderPackManager.getInstance().loadShaderPack(selectedPackName);
+        }
+    }
+
+    private void reloadShaderPack() {
+        ShaderPackManager.getInstance().reloadShaderPack();
+    }
+
+    private void disableShaders() {
+        ShaderPackManager.getInstance().unloadShaderPack();
+        selectedPackName = "";
+        updateButtonStates();
+    }
+
+    private void updateButtonStates() {
+        applyButton.active = !selectedPackName.isEmpty();
+        reloadButton.active = ShaderPackManager.getInstance().isShadersActive();
+    }
+
+    /**
+     * Selection list widget for shader packs.
+     */
+    private class ShaderPackList extends ObjectSelectionList<ShaderPackList.Entry> {
+
+        public ShaderPackList(List<String> packs) {
+            super(ShaderPackSelectionScreen.this.minecraft,
+                    ShaderPackSelectionScreen.this.width,
+                    ShaderPackSelectionScreen.this.height - 64,
+                    32,
+                    ShaderPackSelectionScreen.this.height - 36,
+                    18);
+
+            for (String pack : packs) {
+                addEntry(new Entry(pack));
+            }
+        }
+
+        @Override
+        protected int getScrollbarPosition() {
+            return this.width - 6;
+        }
+
+        @Override
+        public int getRowWidth() {
+            return this.width - 20;
+        }
+
+        private class Entry extends ObjectSelectionList.Entry<Entry> {
+            private final String packName;
+
+            Entry(String packName) {
+                this.packName = packName;
+            }
+
+            @Override
+            public Component getNarration() {
+                return Component.literal(packName);
+            }
+
+            @Override
+            public void render(GuiGraphics guiGraphics, int index, int top, int left,
+                               int width, int height, int mouseX, int mouseY,
+                               boolean isMouseOver, float partialTick) {
+                boolean isActive = packName.equals(ShaderPackManager.getInstance().getActivePackName());
+                boolean isSelected = packName.equals(selectedPackName);
+
+                int color = isActive ? 0x55FF55 : (isSelected ? 0xFFFF55 : 0xFFFFFF);
+                String prefix = isActive ? "[Active] " : "";
+
+                guiGraphics.drawString(
+                        ShaderPackSelectionScreen.this.font,
+                        prefix + packName,
+                        left + 2, top + 2, color);
+            }
+
+            @Override
+            public boolean mouseClicked(double mouseX, double mouseY, int button) {
+                selectedPackName = packName;
+                ShaderPackList.this.setSelected(this);
+                updateButtonStates();
+                return true;
+            }
+        }
+    }
+}

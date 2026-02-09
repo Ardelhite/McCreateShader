@@ -3,6 +3,7 @@ plugins {
     id 'idea'
     id 'maven-publish'
     id 'net.minecraftforge.gradle' version '[6.0.16,6.2)'
+    id 'org.spongepowered.mixin' version '0.7.+'
 }
 
 version = '1.0.0'
@@ -24,6 +25,8 @@ minecraft {
             workingDirectory project.file('run')
             property 'forge.logging.markers', 'REGISTRIES'
             property 'forge.logging.console.level', 'debug'
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', "${project.projectDir}/build/createSrgToMcp/output.srg"
 
             mods {
                 mccreateshader {
@@ -51,14 +54,44 @@ minecraft {
     }
 }
 
+mixin {
+    add sourceSets.main, 'mccreateshader.refmap.json'
+
+    config 'mccreateshader.mixins.json'
+    config 'mccreateshader-memory.mixins.json'
+    config 'mccreateshader-culling.mixins.json'
+    config 'mccreateshader-performance.mixins.json'
+    config 'mccreateshader-threading.mixins.json'
+    config 'mccreateshader-rendering.mixins.json'
+    config 'mccreateshader-shader.mixins.json'
+    config 'mccreateshader-lod.mixins.json'
+    config 'mccreateshader-ctm.mixins.json'
+    config 'mccreateshader-apple.mixins.json'
+    config 'mccreateshader-gui.mixins.json'
+}
+
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 repositories {
-    // Add additional repositories here
+    maven { url = 'https://maven.sponge.org/repository/maven-public/' }
+    maven { url = 'https://repo.spongepowered.org/maven/' }
 }
 
 dependencies {
     minecraft 'net.minecraftforge:forge:1.20.1-47.3.0'
+
+    // Mixin annotation processor
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
+    // MixinExtras for @WrapOperation, @ModifyExpressionValue, etc.
+    implementation(jarJar('io.github.llamalad7:mixinextras-forge:0.3.2')) {
+        jarJar.ranged(it, '[0.3.2,)')
+    }
+
+    // SQLite JDBC for LOD database storage
+    implementation(jarJar('org.xerial:sqlite-jdbc:3.42.0.0')) {
+        jarJar.ranged(it, '[3.42.0.0,)')
+    }
 }
 
 jar {
@@ -70,7 +103,8 @@ jar {
                 "Implementation-Title"    : project.name,
                 "Implementation-Version"  : project.jar.archiveVersion,
                 "Implementation-Vendor"   : "ImperialArchitects",
-                "Implementation-Timestamp": new Date().format("yyyy-MM-dd'T'HH:mm:ssZ")
+                "Implementation-Timestamp": new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
+                "MixinConfigs"            : "mccreateshader.mixins.json,mccreateshader-memory.mixins.json,mccreateshader-culling.mixins.json,mccreateshader-performance.mixins.json,mccreateshader-threading.mixins.json,mccreateshader-rendering.mixins.json,mccreateshader-shader.mixins.json,mccreateshader-lod.mixins.json,mccreateshader-ctm.mixins.json,mccreateshader-apple.mixins.json,mccreateshader-gui.mixins.json"
         ])
     }
 }
@@ -92,4 +126,15 @@ publishing {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+}
+
+compileJava.doLast {
+    def refmap = file("${buildDir}/tmp/compileJava/compileJava-refmap.json")
+    if (refmap.exists()) {
+        copy {
+            from refmap
+            into "${buildDir}/resources/main"
+            rename { 'mccreateshader.refmap.json' }
+        }
+    }
 }

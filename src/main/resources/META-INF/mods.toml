@@ -6,8 +6,12 @@ license="All Rights Reserved"
 modId="mccreateshader"
 version="${file.jarVersion}"
 displayName="McCreateShader"
+authors="Imperial Architects"
 description='''
-A Minecraft Forge mod for shader creation.
+Integrated performance and rendering mod for Minecraft Forge 1.20.1.
+Combines chunk rendering optimization, shader pack support, LOD rendering,
+memory optimization, and Apple Silicon-specific enhancements.
+Compatible with Create mod.
 '''
 
 [[dependencies.mccreateshader]]

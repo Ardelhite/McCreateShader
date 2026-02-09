@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "com.imperialarchitects.mccreateshader.mixin.gui",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "mccreateshader.refmap.json",
+  "plugin": "com.imperialarchitects.mccreateshader.mixin.MixinPlugin",
+  "client": [
+    "DebugScreenOverlayMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
