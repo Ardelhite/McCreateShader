@@ -1,10 +1,10 @@
 package com.imperialarchitects.mccreateshader.mixin.memory;
 
 import com.imperialarchitects.mccreateshader.optimization.memory.ModelDeduplicator;
-import com.mojang.datafixers.util.Pair;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.MultiPartBakedModel;
 import net.minecraft.world.level.block.state.BlockState;
+import org.apache.commons.lang3.tuple.Pair;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;

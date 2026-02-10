@@ -33,6 +33,8 @@ public final class LazyNbtInitializer {
      * are shared across all CompoundTag instances instead of being duplicated.
      */
     static final class InternedKeyHashMap<V> extends HashMap<String, V> {
+        private static final long serialVersionUID = 1L;
+
         InternedKeyHashMap(int initialCapacity) {
             super(initialCapacity);
         }

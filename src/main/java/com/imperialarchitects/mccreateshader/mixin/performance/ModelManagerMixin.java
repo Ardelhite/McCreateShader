@@ -4,6 +4,7 @@ import com.imperialarchitects.mccreateshader.optimization.loading.DynamicModelLo
 import net.minecraft.client.renderer.block.BlockModelShaper;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraftforge.registries.ForgeRegistries;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -26,7 +27,7 @@ public class ModelManagerMixin {
                                              CallbackInfoReturnable<BakedModel> cir) {
         // Sample every 1000th access to reduce overhead
         if (++mccs$accessCount % 1000 == 0) {
-            DynamicModelLoader.recordModelAccess(state.getBlock().builtInRegistryHolder().key().location());
+            DynamicModelLoader.recordModelAccess(ForgeRegistries.BLOCKS.getKey(state.getBlock()));
         }
     }
 }

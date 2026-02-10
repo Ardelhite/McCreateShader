@@ -8,10 +8,9 @@ import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.*;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
+import java.util.*;
 import java.util.stream.Stream;
 
 /**
@@ -43,6 +42,7 @@ public final class ShaderPackManager {
     private String activePackName = "";
     private List<String> availablePacks = Collections.emptyList();
     private boolean initialized = false;
+    private FileSystem zipFileSystem;
 
     private ShaderPackManager() {}
 
@@ -112,8 +112,9 @@ public final class ShaderPackManager {
 
     /**
      * Load a shader pack by name.
+     * Supports both directory-based packs and .zip packs.
      *
-     * @param packName the pack directory name
+     * @param packName the pack directory or zip file name
      * @return true if the pack was loaded successfully
      */
     public boolean loadShaderPack(String packName) {
@@ -125,7 +126,20 @@ public final class ShaderPackManager {
         }
 
         Path packPath = getShaderpacksDir().resolve(packName);
-        if (!Files.isDirectory(packPath)) {
+        Path rootPath;
+
+        if (packName.endsWith(".zip") && Files.isRegularFile(packPath)) {
+            // Open zip file as a FileSystem
+            try {
+                zipFileSystem = FileSystems.newFileSystem(packPath, (ClassLoader) null);
+                rootPath = zipFileSystem.getPath("/");
+            } catch (IOException e) {
+                LOGGER.error("Failed to open shader pack zip: {}", packName, e);
+                return false;
+            }
+        } else if (Files.isDirectory(packPath)) {
+            rootPath = packPath;
+        } else {
             LOGGER.error("Shader pack not found: {}", packName);
             return false;
         }
@@ -139,13 +153,20 @@ public final class ShaderPackManager {
 
         // Load the pipeline
         activePipeline = new ShaderPipeline(framebufferManager);
-        if (!activePipeline.load(packPath)) {
+        if (!activePipeline.load(rootPath)) {
             LOGGER.error("Failed to load shader pack: {}", packName);
             unloadShaderPack();
             return false;
         }
 
         activePackName = packName;
+
+        // Persist the chosen pack name to config
+        MccsConfig.SHADER.shaderPackName.set(packName);
+        if (MccsConfig.CLIENT_SPEC.isLoaded()) {
+            MccsConfig.CLIENT_SPEC.save();
+        }
+
         LOGGER.info("Shader pack loaded: '{}' ({} programs)", packName, activePipeline.getLoadedProgramCount());
         return true;
     }
@@ -159,6 +180,17 @@ public final class ShaderPackManager {
             activePipeline = null;
         }
         framebufferManager.dispose();
+
+        // Close zip file system if open
+        if (zipFileSystem != null) {
+            try {
+                zipFileSystem.close();
+            } catch (IOException e) {
+                LOGGER.warn("Failed to close zip file system", e);
+            }
+            zipFileSystem = null;
+        }
+
         activePackName = "";
     }
 

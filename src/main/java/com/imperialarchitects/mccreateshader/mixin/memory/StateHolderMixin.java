@@ -11,8 +11,8 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.lang.ref.WeakReference;
 import java.util.Map;
@@ -89,28 +89,59 @@ public abstract class StateHolderMixin<O, S extends StateHolder<O, S>> implement
         this.mccs$stateIndex = fastMap.computeIndex(this.values);
 
         // Null out the neighbours table to free memory.
-        // The @Redirect on setValue handles null gracefully.
+        // The @Inject on setValue and trySetValue bypasses vanilla Table.get() entirely.
         this.neighbours = null;
 
         ci.cancel();
     }
 
     /**
-     * Redirect the Table.get() call in setValue to use FastMap lookup instead.
-     * Even though neighbours is null, the redirect intercepts the call before NPE.
+     * Replace setValue logic to use FastMap lookup instead of the nulled neighbours table.
+     * Uses @Inject at HEAD with cancellation to fully bypass the vanilla Table.get() call.
      */
-    @Redirect(
-            method = "setValue",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lcom/google/common/collect/Table;get(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-            )
-    )
-    private Object mccs$redirectNeighbourLookup(Table<?, ?, ?> table, Object property, Object value) {
-        return this.mccs$fastMap.getNeighbour(
-                this.mccs$stateIndex,
-                (Property<?>) property,
-                (Comparable<?>) value
-        );
+    @SuppressWarnings("unchecked")
+    @Inject(method = "setValue", at = @At("HEAD"), cancellable = true)
+    private <T extends Comparable<T>, V extends T> void mccs$onSetValue(
+            Property<T> property, V value, CallbackInfoReturnable<S> cir) {
+        if (this.mccs$fastMap != null) {
+            Comparable<?> current = this.values.get(property);
+            if (current == null) {
+                throw new IllegalArgumentException(
+                        "Cannot set property " + property + " as it does not exist in " + this);
+            }
+            if (current.equals(value)) {
+                cir.setReturnValue((S) (Object) this);
+                return;
+            }
+            S neighbor = this.mccs$fastMap.getNeighbour(this.mccs$stateIndex, property, value);
+            if (neighbor == null) {
+                throw new IllegalArgumentException(
+                        "Cannot set property " + property + " to " + value + " on " + this);
+            }
+            cir.setReturnValue(neighbor);
+        }
+    }
+
+    /**
+     * Replace trySetValue logic to use FastMap lookup instead of the nulled neighbours table.
+     * trySetValue is more lenient than setValue: returns 'this' if property doesn't exist.
+     */
+    @SuppressWarnings("unchecked")
+    @Inject(method = "trySetValue", at = @At("HEAD"), cancellable = true)
+    private <T extends Comparable<T>, V extends T> void mccs$onTrySetValue(
+            Property<T> property, V value, CallbackInfoReturnable<S> cir) {
+        if (this.mccs$fastMap != null) {
+            Comparable<?> current = this.values.get(property);
+            if (current == null || current.equals(value)) {
+                cir.setReturnValue((S) (Object) this);
+                return;
+            }
+            S neighbor = this.mccs$fastMap.getNeighbour(this.mccs$stateIndex, property, value);
+            if (neighbor == null) {
+                throw new IllegalArgumentException(
+                        "Cannot set property " + property + " to " + value + " on " + this);
+            }
+            cir.setReturnValue(neighbor);
+        }
     }
 }

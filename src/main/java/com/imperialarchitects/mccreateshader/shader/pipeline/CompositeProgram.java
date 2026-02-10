@@ -101,12 +101,15 @@ public final class CompositeProgram extends ShaderPass {
         org.lwjgl.opengl.GL15.glBindBuffer(org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER, quadVbo);
         org.lwjgl.opengl.GL15.glBufferData(org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER, vertices, org.lwjgl.opengl.GL15.GL_STATIC_DRAW);
 
-        // Position (xy)
+        // Position (xy) — attrib 0 maps to mccs_Vertex
         GL20.glVertexAttribPointer(0, 2, GL11.GL_FLOAT, false, 16, 0);
         GL20.glEnableVertexAttribArray(0);
-        // TexCoord (uv)
+        // TexCoord (uv) — attrib 1 (generic)
         GL20.glVertexAttribPointer(1, 2, GL11.GL_FLOAT, false, 16, 8);
         GL20.glEnableVertexAttribArray(1);
+        // TexCoord (uv) — attrib 8 maps to mccs_MultiTexCoord0
+        GL20.glVertexAttribPointer(8, 2, GL11.GL_FLOAT, false, 16, 8);
+        GL20.glEnableVertexAttribArray(8);
 
         org.lwjgl.opengl.GL30.glBindVertexArray(0);
     }

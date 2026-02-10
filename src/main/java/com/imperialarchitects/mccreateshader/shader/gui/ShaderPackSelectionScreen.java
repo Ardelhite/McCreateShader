@@ -1,6 +1,9 @@
 package com.imperialarchitects.mccreateshader.shader.gui;
 
+import com.imperialarchitects.mccreateshader.config.MccsConfig;
 import com.imperialarchitects.mccreateshader.shader.ShaderPackManager;
+import net.minecraft.Util;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.ObjectSelectionList;
@@ -8,6 +11,9 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 /**
@@ -44,29 +50,38 @@ public class ShaderPackSelectionScreen extends Screen {
         packList = new ShaderPackList(manager.getAvailablePacks());
         addWidget(packList);
 
-        // Buttons
-        int buttonY = this.height - 28;
+        // Buttons - two rows
+        int buttonRow2Y = this.height - 28;
+        int buttonRow1Y = buttonRow2Y - 24;
         int buttonWidth = 80;
         int centerX = this.width / 2;
 
+        // Row 1: Apply, Reload, Off
         applyButton = addRenderableWidget(Button.builder(
                 Component.literal("Apply"), button -> applyShaderPack())
-                .bounds(centerX - buttonWidth - 84, buttonY, buttonWidth, 20)
+                .bounds(centerX - buttonWidth - 42, buttonRow1Y, buttonWidth, 20)
                 .build());
 
         reloadButton = addRenderableWidget(Button.builder(
                 Component.literal("Reload"), button -> reloadShaderPack())
-                .bounds(centerX - buttonWidth / 2, buttonY, buttonWidth, 20)
+                .bounds(centerX - buttonWidth / 2, buttonRow1Y, buttonWidth, 20)
                 .build());
 
         addRenderableWidget(Button.builder(
                 Component.literal("Off"), button -> disableShaders())
-                .bounds(centerX + 4, buttonY, buttonWidth, 20)
+                .bounds(centerX + buttonWidth / 2 + 2, buttonRow1Y, buttonWidth, 20)
+                .build());
+
+        // Row 2: Open Folder, Done
+        int wideButtonWidth = 150;
+        addRenderableWidget(Button.builder(
+                Component.translatable("mccs.shader.openFolder"), button -> openShaderPackFolder())
+                .bounds(centerX - wideButtonWidth - 2, buttonRow2Y, wideButtonWidth, 20)
                 .build());
 
         addRenderableWidget(Button.builder(
                 CommonComponents.GUI_DONE, button -> onClose())
-                .bounds(centerX + buttonWidth + 8, buttonY, buttonWidth, 20)
+                .bounds(centerX + 2, buttonRow2Y, wideButtonWidth, 20)
                 .build());
 
         updateButtonStates();
@@ -91,6 +106,13 @@ public class ShaderPackSelectionScreen extends Screen {
 
     @Override
     public void onClose() {
+        // Apply selected shader pack before closing
+        if (!selectedPackName.isEmpty()) {
+            ShaderPackManager manager = ShaderPackManager.getInstance();
+            if (!selectedPackName.equals(manager.getActivePackName())) {
+                manager.loadShaderPack(selectedPackName);
+            }
+        }
         this.minecraft.setScreen(parentScreen);
     }
 
@@ -106,8 +128,22 @@ public class ShaderPackSelectionScreen extends Screen {
 
     private void disableShaders() {
         ShaderPackManager.getInstance().unloadShaderPack();
+        // Clear config
+        MccsConfig.SHADER.shaderPackName.set("");
+        if (MccsConfig.CLIENT_SPEC.isLoaded()) {
+            MccsConfig.CLIENT_SPEC.save();
+        }
         selectedPackName = "";
         updateButtonStates();
+    }
+
+    private void openShaderPackFolder() {
+        Path shaderpacksDir = Minecraft.getInstance().gameDirectory.toPath().resolve("shaderpacks");
+        try {
+            Files.createDirectories(shaderpacksDir);
+        } catch (IOException ignored) {
+        }
+        Util.getPlatform().openFile(shaderpacksDir.toFile());
     }
 
     private void updateButtonStates() {
@@ -125,7 +161,7 @@ public class ShaderPackSelectionScreen extends Screen {
                     ShaderPackSelectionScreen.this.width,
                     ShaderPackSelectionScreen.this.height - 64,
                     32,
-                    ShaderPackSelectionScreen.this.height - 36,
+                    ShaderPackSelectionScreen.this.height - 58,
                     18);
 
             for (String pack : packs) {

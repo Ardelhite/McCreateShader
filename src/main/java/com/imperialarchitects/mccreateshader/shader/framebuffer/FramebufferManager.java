@@ -42,6 +42,9 @@ public final class FramebufferManager {
     private int compositeFboA;
     private int compositeFboB;
 
+    /** Composite pass color textures (ping-pong output). */
+    private int compositeTexA, compositeTexB;
+
     /** Color textures (colortex0-15). */
     private final int[] colorTextures = new int[MAX_COLOR_TEXTURES];
 
@@ -176,6 +179,14 @@ public final class FramebufferManager {
     }
 
     /**
+     * Bind a composite pass output texture for reading.
+     */
+    public void bindCompositeTexture(boolean useB, int textureUnit) {
+        GL13.glActiveTexture(GL13.GL_TEXTURE0 + textureUnit);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, useB ? compositeTexB : compositeTexA);
+    }
+
+    /**
      * Bind shadow color texture for reading.
      */
     public void bindShadowColor(int index, int textureUnit) {
@@ -200,6 +211,33 @@ public final class FramebufferManager {
         GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_COLOR_BUFFER_BIT);
     }
 
+    /**
+     * Initialize G-buffer textures (colortex2-3) with sensible defaults.
+     * Called before pipeline execution when gbuffers are not yet integrated.
+     *
+     * NOTE: colortex1 is NOT cleared here — it receives the blitted vanilla scene
+     * because Complementary's final.fsh reads colortex1 (composite chain output).
+     *
+     * colortex2 = (0.0, 0.0, 0.0, 1.0) — no specular
+     * colortex3 = (0.0, 0.0, 0.0, 0.0) — empty
+     */
+    public void initializeGbufferDefaults() {
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, sceneFbo);
+        // Enable draw to attachments 2-3 so glClearBufferfv can target them
+        GL20.glDrawBuffers(new int[]{
+                GL30.GL_COLOR_ATTACHMENT0, GL30.GL_NONE,
+                GL30.GL_COLOR_ATTACHMENT2, GL30.GL_COLOR_ATTACHMENT3
+        });
+        GL30.glClearBufferfv(GL11.GL_COLOR, 2, new float[]{0.0f, 0.0f, 0.0f, 1.0f});
+        GL30.glClearBufferfv(GL11.GL_COLOR, 3, new float[]{0.0f, 0.0f, 0.0f, 0.0f});
+
+        // Restore standard draw buffers for subsequent rendering
+        GL20.glDrawBuffers(new int[]{
+                GL30.GL_COLOR_ATTACHMENT0, GL30.GL_COLOR_ATTACHMENT1,
+                GL30.GL_COLOR_ATTACHMENT2, GL30.GL_COLOR_ATTACHMENT3
+        });
+    }
+
     // ===== Creation methods =====
 
     private void createSceneFramebuffer() {
@@ -219,9 +257,10 @@ public final class FramebufferManager {
             colorTextures[i] = createColorTexture(sceneWidth, sceneHeight);
         }
 
-        // Create depth textures
+        // Create depth textures matching Minecraft's mainRenderTarget format exactly:
+        // GL_DEPTH_COMPONENT (unsized) + GL_FLOAT → resolves to DEPTH_COMPONENT32F on macOS
         for (int i = 0; i < MAX_DEPTH_TEXTURES; i++) {
-            depthTextures[i] = createDepthTexture(sceneWidth, sceneHeight);
+            depthTextures[i] = createSceneDepthTexture(sceneWidth, sceneHeight);
         }
     }
 
@@ -240,8 +279,8 @@ public final class FramebufferManager {
         shadowFbo = GL30.glGenFramebuffers();
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, shadowFbo);
 
-        shadowTex0 = createDepthTexture(shadowMapSize, shadowMapSize);
-        shadowTex1 = createDepthTexture(shadowMapSize, shadowMapSize);
+        shadowTex0 = createShadowDepthTexture(shadowMapSize, shadowMapSize);
+        shadowTex1 = createShadowDepthTexture(shadowMapSize, shadowMapSize);
         shadowColor0 = createColorTexture(shadowMapSize, shadowMapSize);
         shadowColor1 = createColorTexture(shadowMapSize, shadowMapSize);
 
@@ -255,9 +294,26 @@ public final class FramebufferManager {
     }
 
     private void createCompositeFramebuffers() {
+        compositeTexA = createColorTexture(sceneWidth, sceneHeight);
+        compositeTexB = createColorTexture(sceneWidth, sceneHeight);
+
         compositeFboA = GL30.glGenFramebuffers();
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, compositeFboA);
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,
+                GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, compositeTexA, 0);
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,
+                GL30.GL_DEPTH_ATTACHMENT, GL11.GL_TEXTURE_2D, depthTextures[0], 0);
+        checkFramebufferComplete("compositeA");
+
         compositeFboB = GL30.glGenFramebuffers();
-        // Composite passes reuse scene color textures via attachment swapping
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, compositeFboB);
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,
+                GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, compositeTexB, 0);
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,
+                GL30.GL_DEPTH_ATTACHMENT, GL11.GL_TEXTURE_2D, depthTextures[0], 0);
+        checkFramebufferComplete("compositeB");
+
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
     }
 
     private int createColorTexture(int width, int height) {
@@ -272,11 +328,32 @@ public final class FramebufferManager {
         return tex;
     }
 
-    private int createDepthTexture(int width, int height) {
+    /**
+     * Create a depth texture matching Minecraft's mainRenderTarget format exactly.
+     * MC uses: glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, w, h, 0, GL_DEPTH_COMPONENT, GL_FLOAT, null)
+     * This resolves to GL_DEPTH_COMPONENT32F on macOS Metal backend,
+     * ensuring glBlitFramebuffer format compatibility.
+     */
+    private int createSceneDepthTexture(int width, int height) {
         int tex = GL11.glGenTextures();
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex);
-        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_DEPTH_COMPONENT32F,
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_DEPTH_COMPONENT,
                 width, height, 0, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, (java.nio.ByteBuffer) null);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL13.GL_CLAMP_TO_EDGE);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL13.GL_CLAMP_TO_EDGE);
+        return tex;
+    }
+
+    /**
+     * Create a depth-only texture (GL_DEPTH_COMPONENT24) for shadow FBOs.
+     */
+    private int createShadowDepthTexture(int width, int height) {
+        int tex = GL11.glGenTextures();
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL14.GL_DEPTH_COMPONENT24,
+                width, height, 0, GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, (java.nio.ByteBuffer) null);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL13.GL_CLAMP_TO_EDGE);
@@ -309,6 +386,8 @@ public final class FramebufferManager {
     }
 
     private void deleteCompositeTextures() {
+        if (compositeTexA != 0) { GL11.glDeleteTextures(compositeTexA); compositeTexA = 0; }
+        if (compositeTexB != 0) { GL11.glDeleteTextures(compositeTexB); compositeTexB = 0; }
         if (compositeFboA != 0) { GL30.glDeleteFramebuffers(compositeFboA); compositeFboA = 0; }
         if (compositeFboB != 0) { GL30.glDeleteFramebuffers(compositeFboB); compositeFboB = 0; }
     }

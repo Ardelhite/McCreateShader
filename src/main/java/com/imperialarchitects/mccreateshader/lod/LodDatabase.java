@@ -76,7 +76,12 @@ public final class LodDatabase {
         try {
             Files.createDirectories(dbPath.getParent());
 
-            connection = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+            // In Forge's modular classloading, DriverManager can't find the SQLite driver
+            // because it uses the caller's classloader. Load the driver directly instead.
+            java.sql.Driver driver = (java.sql.Driver) Class.forName(
+                    "org.sqlite.JDBC", true, ClassLoader.getSystemClassLoader())
+                    .getDeclaredConstructor().newInstance();
+            connection = driver.connect("jdbc:sqlite:" + dbPath, new java.util.Properties());
 
             // Performance settings for write-heavy LOD workload
             try (Statement stmt = connection.createStatement()) {

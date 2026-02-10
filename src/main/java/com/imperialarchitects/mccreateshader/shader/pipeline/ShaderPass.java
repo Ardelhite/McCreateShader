@@ -20,11 +20,18 @@ public class ShaderPass {
     private int fragmentShader;
     private boolean compiled = false;
 
-    // Common uniform locations
+    // Common uniform locations (Iris/OptiFine naming)
     protected int uModelViewMatrix = -1;
     protected int uProjectionMatrix = -1;
     protected int uModelViewProjectionMatrix = -1;
     protected int uNormalMatrix = -1;
+
+    // GLSL 130 compatibility uniform locations (mccs_ prefixed)
+    protected int uCompatModelViewMatrix = -1;
+    protected int uCompatProjectionMatrix = -1;
+    protected int uCompatModelViewProjectionMatrix = -1;
+    protected int uCompatNormalMatrix = -1;
+    protected int uCompatTextureMatrix = -1;
     protected int uCameraPosition = -1;
     protected int uSunPosition = -1;
     protected int uMoonPosition = -1;
@@ -74,6 +81,10 @@ public class ShaderPass {
             programId = GL20.glCreateProgram();
             GL20.glAttachShader(programId, vertexShader);
             GL20.glAttachShader(programId, fragmentShader);
+
+            // Bind vertex attributes before linking (overridable by subclasses)
+            bindVertexAttributes(programId);
+
             GL20.glLinkProgram(programId);
 
             if (GL20.glGetProgrami(programId, GL20.GL_LINK_STATUS) == GL11.GL_FALSE) {
@@ -141,12 +152,42 @@ public class ShaderPass {
     }
 
     /**
-     * Set matrix uniforms.
+     * Set matrix uniforms (both Iris-style and GLSL 130 compatibility names).
      */
     public void setMatrices(float[] modelView, float[] projection, float[] mvp) {
         if (uModelViewMatrix >= 0) GL20.glUniformMatrix4fv(uModelViewMatrix, false, modelView);
         if (uProjectionMatrix >= 0) GL20.glUniformMatrix4fv(uProjectionMatrix, false, projection);
         if (uModelViewProjectionMatrix >= 0) GL20.glUniformMatrix4fv(uModelViewProjectionMatrix, false, mvp);
+
+        // Also set GLSL 130 compatibility uniforms
+        if (uCompatModelViewMatrix >= 0) GL20.glUniformMatrix4fv(uCompatModelViewMatrix, false, modelView);
+        if (uCompatProjectionMatrix >= 0) GL20.glUniformMatrix4fv(uCompatProjectionMatrix, false, projection);
+        if (uCompatModelViewProjectionMatrix >= 0) GL20.glUniformMatrix4fv(uCompatModelViewProjectionMatrix, false, mvp);
+    }
+
+    /**
+     * Set the normal matrix (GLSL 130 compatibility).
+     */
+    public void setNormalMatrix(float[] normalMatrix3x3) {
+        if (uNormalMatrix >= 0) GL20.glUniformMatrix3fv(uNormalMatrix, false, normalMatrix3x3);
+        if (uCompatNormalMatrix >= 0) GL20.glUniformMatrix3fv(uCompatNormalMatrix, false, normalMatrix3x3);
+    }
+
+    /**
+     * Set shadow matrix uniforms.
+     */
+    public void setShadowMatrices(float[] shadowModelView, float[] shadowProjection) {
+        if (uShadowModelView >= 0) GL20.glUniformMatrix4fv(uShadowModelView, false, shadowModelView);
+        if (uShadowProjection >= 0) GL20.glUniformMatrix4fv(uShadowProjection, false, shadowProjection);
+    }
+
+    /**
+     * Set the texture matrix (GLSL 130 compatibility).
+     */
+    public void setTextureMatrix(int index, float[] matrix) {
+        if (uCompatTextureMatrix >= 0 && index == 0) {
+            GL20.glUniformMatrix4fv(uCompatTextureMatrix, false, matrix);
+        }
     }
 
     /**
@@ -197,7 +238,8 @@ public class ShaderPass {
         uRainStrength = loc("rainStrength");
         uWetness = loc("wetness");
 
-        uTexture = loc("texture");
+        uTexture = loc("gtexture");  // renamed from 'texture' to avoid GLSL 410 conflict
+        if (uTexture < 0) uTexture = loc("texture");
         if (uTexture < 0) uTexture = loc("tex");
         uLightmap = loc("lightmap");
         uNormals = loc("normals");
@@ -207,6 +249,13 @@ public class ShaderPass {
         for (int i = 0; i < 3; i++) uDepthtex[i] = loc("depthtex" + i);
         for (int i = 0; i < 2; i++) uShadowtex[i] = loc("shadowtex" + i);
         for (int i = 0; i < 2; i++) uShadowcolor[i] = loc("shadowcolor" + i);
+
+        // GLSL 130 compatibility uniforms (injected by GlslPatcher)
+        uCompatModelViewMatrix = loc("mccs_ModelViewMatrix");
+        uCompatProjectionMatrix = loc("mccs_ProjectionMatrix");
+        uCompatModelViewProjectionMatrix = loc("mccs_ModelViewProjectionMatrix");
+        uCompatNormalMatrix = loc("mccs_NormalMatrix");
+        uCompatTextureMatrix = loc("mccs_TextureMatrix[0]");
     }
 
     private int loc(String name) {
@@ -224,6 +273,24 @@ public class ShaderPass {
             throw new RuntimeException(fileName + ": " + log);
         }
         return shader;
+    }
+
+    /**
+     * Bind vertex attributes before linking. Override in subclasses to use
+     * different attribute locations (e.g., MC-compatible locations for gbuffers).
+     */
+    protected void bindVertexAttributes(int programId) {
+        // GLSL 130 compatibility vertex attributes (default for composite/deferred/final)
+        GL20.glBindAttribLocation(programId, 0, "mccs_Vertex");
+        GL20.glBindAttribLocation(programId, 2, "mccs_Normal");
+        GL20.glBindAttribLocation(programId, 3, "mccs_Color");
+        GL20.glBindAttribLocation(programId, 8, "mccs_MultiTexCoord0");
+        GL20.glBindAttribLocation(programId, 9, "mccs_MultiTexCoord1");
+
+        // Standard Iris/OptiFine attribute names
+        GL20.glBindAttribLocation(programId, 11, "mc_Entity");
+        GL20.glBindAttribLocation(programId, 12, "mc_midTexCoord");
+        GL20.glBindAttribLocation(programId, 13, "at_tangent");
     }
 
     // Getters

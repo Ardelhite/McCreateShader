@@ -101,13 +101,19 @@ public final class GlslPreprocessor {
             result.append(source, lastEnd, matcher.start());
             String includePath = matcher.group(1);
 
-            // Resolve relative to current file's directory
-            Path currentDir = shaderPackRoot.resolve(currentFile).getParent();
+            // Resolve include path
             Path resolvedPath;
-            if (currentDir != null) {
-                resolvedPath = currentDir.resolve(includePath).normalize();
+            if (includePath.startsWith("/")) {
+                // Absolute path — resolve relative to shaderPackRoot (OptiFine/Iris convention)
+                resolvedPath = shaderPackRoot.resolve(includePath.substring(1)).normalize();
             } else {
-                resolvedPath = shaderPackRoot.resolve(includePath).normalize();
+                // Relative path — resolve relative to current file's directory
+                Path currentDir = shaderPackRoot.resolve(currentFile).getParent();
+                if (currentDir != null) {
+                    resolvedPath = currentDir.resolve(includePath).normalize();
+                } else {
+                    resolvedPath = shaderPackRoot.resolve(includePath).normalize();
+                }
             }
 
             String relativePath = shaderPackRoot.relativize(resolvedPath).toString();
@@ -123,6 +129,9 @@ public final class GlslPreprocessor {
                     result.append("// === Begin include: ").append(includePath).append(" ===\n");
                     result.append(resolveIncludes(includeSource, relativePath, included, depth + 1));
                     result.append("\n// === End include: ").append(includePath).append(" ===\n");
+                    // Allow the same file to be included from other branches
+                    // (only true circular includes within the same chain should be blocked)
+                    included.remove(relativePath);
                 } catch (IOException e) {
                     LOGGER.warn("Failed to include '{}' from {}: {}", includePath, currentFile, e.getMessage());
                     result.append("// Include not found: ").append(includePath).append("\n");

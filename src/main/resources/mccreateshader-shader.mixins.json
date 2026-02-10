@@ -8,7 +8,11 @@
   "mixins": [
   ],
   "client": [
-    "GameRendererMixin"
+    "GameRendererMixin",
+    "LevelRendererShadowMixin",
+    "MinecraftShaderMixin",
+    "ShaderInstanceMixin",
+    "VertexBufferMixin"
   ],
   "injectors": {
     "defaultRequire": 1

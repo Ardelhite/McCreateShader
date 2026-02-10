@@ -1,5 +1,6 @@
 package com.imperialarchitects.mccreateshader.mixin.lod;
 
+import com.imperialarchitects.mccreateshader.config.MccsConfig;
 import com.imperialarchitects.mccreateshader.lod.LodManager;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -29,6 +30,7 @@ public class ClientChunkCacheMixin {
 
     /**
      * When a chunk is loaded from network data, extract LOD data.
+     * Also auto-initializes the LOD system on first chunk for this dimension.
      */
     @Inject(method = "replaceWithPacketData", at = @At("RETURN"))
     private void mccs$onChunkLoaded(int chunkX, int chunkZ,
@@ -37,7 +39,12 @@ public class ClientChunkCacheMixin {
                                      CallbackInfoReturnable<LevelChunk> cir) {
         LevelChunk chunk = cir.getReturnValue();
         if (chunk != null) {
-            LodManager.getInstance().onChunkLoaded(chunk, level);
+            LodManager manager = LodManager.getInstance();
+            // Auto-initialize LOD when the first chunk arrives for a dimension
+            if (!manager.isInitialized() && MccsConfig.LOD.enableLod.get()) {
+                manager.initialize(level.dimension());
+            }
+            manager.onChunkLoaded(chunk, level);
         }
     }
 

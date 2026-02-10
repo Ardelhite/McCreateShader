@@ -14,6 +14,7 @@ import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.registries.ForgeRegistries;
 import org.slf4j.Logger;
@@ -210,7 +211,7 @@ public final class ConnectedTextureManager {
     private TextureAtlasSprite[] resolveTileSprites(CtmEntry entry) {
         return spriteCache.computeIfAbsent(entry, e -> {
             TextureAtlas atlas = Minecraft.getInstance().getModelManager()
-                    .getAtlas(TextureAtlas.LOCATION_BLOCKS);
+                    .getAtlas(InventoryMenu.BLOCK_ATLAS);
             List<ResourceLocation> tileLocs = e.properties.getTileLocations();
             TextureAtlasSprite[] sprites = new TextureAtlasSprite[tileLocs.size()];
 

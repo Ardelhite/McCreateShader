@@ -62,7 +62,10 @@ public final class GlslPatcher {
         List<String> warnings = new ArrayList<>();
         String patched = source;
 
-        // 1. Downgrade #version if needed
+        // 0. Upgrade old GLSL versions to 150 core (macOS requires core profile >= 150)
+        patched = patchLegacyVersion(patched, fileName, warnings);
+
+        // 1. Downgrade #version if needed (versions > 410)
         patched = patchVersion(patched, fileName, warnings);
 
         // 2. Convert SSBO (std430 buffer) to UBO (std140 uniform)
@@ -82,6 +85,218 @@ public final class GlslPatcher {
      */
     public static boolean isComputeShader(String source) {
         return source.contains("layout") && source.contains("local_size");
+    }
+
+    /**
+     * Upgrade GLSL versions below 150 to 410 with full compatibility layer.
+     * macOS core profile only supports GLSL >= 150.
+     * We use 410 because it supports layout(location=N) for outputs.
+     *
+     * Patches applied:
+     * - varying → in/out, attribute → in
+     * - texture2D/texture3D/shadow2D → texture
+     * - gl_FragData[N] → layout(location=N) out vec4
+     * - gl_FragColor → out vec4
+     * - gl_Vertex, gl_Normal, gl_Color, etc. → #define to mccs_ prefixed declarations
+     * - gl_ModelViewMatrix, gl_ProjectionMatrix, etc. → uniform declarations
+     * - ftransform() → function definition
+     */
+    private static String patchLegacyVersion(String source, String fileName, List<String> warnings) {
+        Matcher matcher = VERSION_PATTERN.matcher(source);
+        if (!matcher.find()) return source;
+
+        int version = Integer.parseInt(matcher.group(1));
+        if (version >= 150) return source;
+
+        boolean isFragment = fileName.endsWith(".fsh");
+        boolean isVertex = fileName.endsWith(".vsh");
+
+        warnings.add(String.format("%s: GLSL %d → 410 (core profile compat patch)", fileName, version));
+
+        // Upgrade version to 410 (supports layout(location=N))
+        String patched = matcher.replaceFirst("#version 410");
+
+        // varying → in (fragment) or out (vertex)
+        if (isFragment) {
+            patched = patched.replaceAll("\\bvarying\\b", "in");
+        } else if (isVertex) {
+            patched = patched.replaceAll("\\bvarying\\b", "out");
+            patched = patched.replaceAll("\\battribute\\b", "in");
+        }
+
+        // Rename 'texture' sampler uniform to 'gtexture' to avoid conflict
+        // with the built-in texture() function after texture2D→texture replacement.
+        // Must happen BEFORE texture2D→texture rename.
+        if (patched.contains("uniform") && Pattern.compile("uniform\\s+sampler\\w+\\s+texture\\s*[;,]").matcher(patched).find()) {
+            // Rename variable uses of 'texture' (NOT function calls: exclude those followed by '(')
+            patched = patched.replaceAll("\\btexture\\b(?!\\s*\\()(?![23]D)(?!Lod)(?!Grad)(?!Cube)", "gtexture");
+        }
+
+        // texture2D/texture3D → texture (the built-in function in GLSL 150+)
+        patched = patched.replaceAll("\\btexture2D\\b", "texture");
+        patched = patched.replaceAll("\\btexture3D\\b", "texture");
+        patched = patched.replaceAll("\\btexture2DLod\\b", "textureLod");
+        patched = patched.replaceAll("\\btexture3DLod\\b", "textureLod");
+        // Do NOT replace shadow2D → texture (return type differs: vec4 vs float).
+        // Instead, provide a wrapper function in the compatibility layer.
+
+        // gl_FragData[N] and gl_FragColor → declared output variables
+        if (isFragment) {
+            patched = patchFragData(patched);
+            patched = patchFragColor(patched);
+        }
+
+        // Inject compatibility layer for removed built-in variables
+        patched = injectCompatibilityLayer(patched, isVertex, isFragment);
+
+        return patched;
+    }
+
+    /**
+     * Inject compatibility declarations for GLSL 130 built-in variables
+     * that don't exist in core profile.
+     */
+    private static String injectCompatibilityLayer(String source, boolean isVertex, boolean isFragment) {
+        StringBuilder compat = new StringBuilder();
+        compat.append("\n// === MCCS GLSL 130 → 410 compatibility layer ===\n");
+
+        boolean needsMVPMatrix = source.contains("gl_ModelViewProjectionMatrix") || source.contains("ftransform");
+        boolean needsMVMatrix = source.contains("gl_ModelViewMatrix") || source.contains("ftransform");
+        boolean needsProjMatrix = source.contains("gl_ProjectionMatrix") || source.contains("ftransform");
+
+        // Matrix uniforms (used in both vertex and fragment shaders)
+        if (needsMVMatrix) {
+            compat.append("#define gl_ModelViewMatrix mccs_ModelViewMatrix\n");
+            compat.append("uniform mat4 mccs_ModelViewMatrix;\n");
+        }
+        if (needsProjMatrix) {
+            compat.append("#define gl_ProjectionMatrix mccs_ProjectionMatrix\n");
+            compat.append("uniform mat4 mccs_ProjectionMatrix;\n");
+        }
+        if (needsMVPMatrix) {
+            compat.append("#define gl_ModelViewProjectionMatrix mccs_ModelViewProjectionMatrix\n");
+            compat.append("uniform mat4 mccs_ModelViewProjectionMatrix;\n");
+        }
+        if (source.contains("gl_NormalMatrix")) {
+            compat.append("#define gl_NormalMatrix mccs_NormalMatrix\n");
+            compat.append("uniform mat3 mccs_NormalMatrix;\n");
+        }
+        if (source.contains("gl_TextureMatrix")) {
+            compat.append("#define gl_TextureMatrix mccs_TextureMatrix\n");
+            compat.append("uniform mat4 mccs_TextureMatrix[8];\n");
+        }
+
+        // Vertex attributes (only in vertex shaders)
+        if (isVertex) {
+            if (source.contains("gl_Vertex") || source.contains("ftransform")) {
+                compat.append("#define gl_Vertex mccs_Vertex\n");
+                compat.append("in vec4 mccs_Vertex;\n");
+            }
+            if (source.contains("gl_Normal")) {
+                compat.append("#define gl_Normal mccs_Normal\n");
+                compat.append("in vec3 mccs_Normal;\n");
+            }
+            if (source.contains("gl_Color")) {
+                compat.append("#define gl_Color mccs_Color\n");
+                compat.append("in vec4 mccs_Color;\n");
+            }
+            if (source.contains("gl_MultiTexCoord0")) {
+                compat.append("#define gl_MultiTexCoord0 mccs_MultiTexCoord0\n");
+                compat.append("in vec4 mccs_MultiTexCoord0;\n");
+            }
+            if (source.contains("gl_MultiTexCoord1")) {
+                compat.append("#define gl_MultiTexCoord1 mccs_MultiTexCoord1\n");
+                compat.append("in vec4 mccs_MultiTexCoord1;\n");
+            }
+
+            // ftransform() replacement
+            if (source.contains("ftransform")) {
+                compat.append("vec4 ftransform() { return mccs_ModelViewProjectionMatrix * mccs_Vertex; }\n");
+            }
+        }
+
+        // Fragment shader: gl_Color is a built-in varying in compat, needs declaration
+        if (isFragment && source.contains("gl_Color")) {
+            compat.append("#define gl_Color mccs_Color_frag\n");
+            compat.append("in vec4 mccs_Color_frag;\n");
+        }
+
+        // gl_Fog struct (compatibility built-in for fog parameters)
+        if (source.contains("gl_Fog")) {
+            compat.append("#define gl_Fog mccs_Fog\n");
+            compat.append("struct mccs_FogParameters { vec4 color; float density; float start; float end; float scale; };\n");
+            compat.append("uniform mccs_FogParameters mccs_Fog;\n");
+        }
+
+        // shadow2D wrapper: returns vec4 for compatibility (modern texture() returns float)
+        if (source.contains("shadow2D")) {
+            compat.append("vec4 shadow2D(sampler2DShadow s, vec3 c) { return vec4(vec3(texture(s, c)), 1.0); }\n");
+        }
+
+        compat.append("// === End compatibility layer ===\n\n");
+
+        // Only inject if we have something to inject (more than just the comment wrappers)
+        if (compat.length() < 100) return source;
+
+        // Insert after #version line
+        int versionEnd = source.indexOf('\n', source.indexOf("#version"));
+        if (versionEnd < 0) return source;
+        versionEnd++;
+
+        return source.substring(0, versionEnd) + compat + source.substring(versionEnd);
+    }
+
+    /**
+     * Replace gl_FragData[N] with declared output variables.
+     */
+    private static String patchFragData(String source) {
+        Pattern fragDataPattern = Pattern.compile("gl_FragData\\[(\\d+)\\]");
+        Matcher m = fragDataPattern.matcher(source);
+        int maxIndex = -1;
+        while (m.find()) {
+            int idx = Integer.parseInt(m.group(1));
+            if (idx > maxIndex) maxIndex = idx;
+        }
+        if (maxIndex < 0) return source;
+
+        // Build output declarations
+        StringBuilder decls = new StringBuilder();
+        decls.append("\n/* MCCS compat: gl_FragData replacement */\n");
+        for (int i = 0; i <= maxIndex; i++) {
+            decls.append("layout(location = ").append(i).append(") out vec4 mccs_fragData").append(i).append(";\n");
+        }
+
+        // Insert after #version line
+        int versionEnd = source.indexOf('\n', source.indexOf("#version"));
+        if (versionEnd < 0) versionEnd = 0;
+        else versionEnd++;
+
+        String result = source.substring(0, versionEnd) + decls + source.substring(versionEnd);
+
+        // Replace gl_FragData[N] → mccs_fragDataN
+        for (int i = 0; i <= maxIndex; i++) {
+            result = result.replace("gl_FragData[" + i + "]", "mccs_fragData" + i);
+        }
+
+        return result;
+    }
+
+    /**
+     * Replace gl_FragColor with a declared output variable.
+     */
+    private static String patchFragColor(String source) {
+        if (!source.contains("gl_FragColor")) return source;
+
+        String decl = "\n/* MCCS compat: gl_FragColor replacement */\nout vec4 mccs_fragColor;\n";
+
+        int versionEnd = source.indexOf('\n', source.indexOf("#version"));
+        if (versionEnd < 0) versionEnd = 0;
+        else versionEnd++;
+
+        String result = source.substring(0, versionEnd) + decl + source.substring(versionEnd);
+        result = result.replace("gl_FragColor", "mccs_fragColor");
+
+        return result;
     }
 
     /**

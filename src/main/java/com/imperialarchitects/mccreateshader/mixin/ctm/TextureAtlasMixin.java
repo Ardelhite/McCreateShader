@@ -6,6 +6,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.inventory.InventoryMenu;
 import org.slf4j.Logger;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -37,7 +38,7 @@ public class TextureAtlasMixin {
     @Inject(method = "upload", at = @At("RETURN"))
     private void mccs$onAtlasUpload(SpriteLoader.Preparations preparations, CallbackInfo ci) {
         // Only process block atlas
-        if (!TextureAtlas.LOCATION_BLOCKS.equals(this.location)) return;
+        if (!InventoryMenu.BLOCK_ATLAS.equals(this.location)) return;
 
         // Collect CTM tile texture info for stats
         Set<ResourceLocation> ctmTiles = HdTextureLoader.getInstance()

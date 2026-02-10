@@ -1,7 +1,7 @@
 package com.imperialarchitects.mccreateshader.optimization.memory;
 
-import com.mojang.datafixers.util.Pair;
 import com.mojang.logging.LogUtils;
+import org.apache.commons.lang3.tuple.Pair;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.Direction;
@@ -40,14 +40,14 @@ public final class ModelDeduplicator {
 
         for (int i = 0; i < selectors.size(); i++) {
             Pair<Predicate<BlockState>, BakedModel> pair = selectors.get(i);
-            BakedModel model = pair.getSecond();
+            BakedModel model = pair.getRight();
             long hash = computeModelHash(model, random);
 
             BakedModel existing = canonical.get(hash);
             if (existing != null && existing != model) {
                 // Replace with canonical instance
                 try {
-                    selectors.set(i, Pair.of(pair.getFirst(), existing));
+                    selectors.set(i, Pair.of(pair.getLeft(), existing));
                     deduplicatedSelectors++;
                 } catch (UnsupportedOperationException e) {
                     // List is immutable, skip deduplication
@@ -59,6 +59,7 @@ public final class ModelDeduplicator {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private static long computeModelHash(BakedModel model, RandomSource random) {
         long hash = 0;
         // Hash quads for each face direction + null (non-directional)

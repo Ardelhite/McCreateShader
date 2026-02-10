@@ -246,7 +246,7 @@ public final class LodMeshGenerator {
     }
 
     private static int findTopSolidBlock(LevelChunk chunk, int localX, int localZ) {
-        int maxY = chunk.getHighestSectionPosition() + 15;
+        int maxY = chunk.getMaxBuildHeight() - 1;
         int minY = chunk.getMinBuildHeight();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 

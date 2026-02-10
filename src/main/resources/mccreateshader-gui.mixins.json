@@ -6,7 +6,8 @@
   "refmap": "mccreateshader.refmap.json",
   "plugin": "com.imperialarchitects.mccreateshader.mixin.MixinPlugin",
   "client": [
-    "DebugScreenOverlayMixin"
+    "DebugScreenOverlayMixin",
+    "OptionsScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 1

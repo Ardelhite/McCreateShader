@@ -1,6 +1,7 @@
 package com.imperialarchitects.mccreateshader.gui;
 
 import com.imperialarchitects.mccreateshader.McCreateShader;
+import com.imperialarchitects.mccreateshader.gui.screen.MccsVideoSettingsScreen;
 import com.imperialarchitects.mccreateshader.shader.gui.ShaderPackSelectionScreen;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.api.distmarker.Dist;
@@ -29,7 +30,7 @@ public class MccsInputHandler {
         if (mc.screen != null) return; // Don't process when GUI is open
 
         if (MccsKeyBindings.OPEN_SETTINGS.consumeClick()) {
-            mc.setScreen(new MccsSettingsScreen(null));
+            mc.setScreen(new MccsVideoSettingsScreen(null));
         }
 
         if (MccsKeyBindings.TOGGLE_DEBUG.consumeClick()) {
