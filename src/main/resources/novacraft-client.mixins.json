@@ -1,0 +1,39 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "com.novacraft.mixin.client",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "novacraft.refmap.json",
+  "plugin": "com.novacraft.mixin.NovaCraftMixinPlugin",
+  "client": [
+    "LevelRendererSortMixin",
+    "ModelBlockRendererMixin",
+    "CtmModelManagerMixin",
+    "TextureAtlasMixin",
+    "ParticleAccessor",
+    "LevelRendererCullingMixin",
+    "EntityRenderDispatcherMixin",
+    "ParticleEngineMixin",
+    "BlockMixin",
+    "BlockEntityRenderDispatcherMixin",
+    "DebugScreenOverlayMixin",
+    "OptionsScreenMixin",
+    "ClientChunkCacheMixin",
+    "LodLevelRendererMixin",
+    "BakedQuadMixin",
+    "MultiPartBakedModelMixin",
+    "MinecraftMixin",
+    "PerfModelManagerMixin",
+    "ChunkRenderDispatcherMixin",
+    "LevelRendererMixin",
+    "GameRendererMixin",
+    "LevelRendererShadowMixin",
+    "LevelRendererTerrainMixin",
+    "MinecraftShaderMixin",
+    "ShaderInstanceMixin",
+    "VertexBufferMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

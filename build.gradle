@@ -7,10 +7,10 @@ plugins {
 }
 
 version = '1.0.0'
-group = 'com.imperialarchitects.mccreateshader'
+group = 'com.novacraft'
 
 base {
-    archivesName = 'mccreateshader'
+    archivesName = 'novacraft'
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
@@ -29,45 +29,37 @@ minecraft {
             property 'mixin.env.refMapRemappingFile', "${project.projectDir}/build/createSrgToMcp/output.srg"
 
             mods {
-                mccreateshader {
+                novacraft {
                     source sourceSets.main
                 }
             }
         }
 
         client {
-            property 'forge.enabledGameTestNamespaces', 'mccreateshader'
+            property 'forge.enabledGameTestNamespaces', 'novacraft'
         }
 
         server {
-            property 'forge.enabledGameTestNamespaces', 'mccreateshader'
+            property 'forge.enabledGameTestNamespaces', 'novacraft'
             args '--nogui'
         }
 
         gameTestServer {
-            property 'forge.enabledGameTestNamespaces', 'mccreateshader'
+            property 'forge.enabledGameTestNamespaces', 'novacraft'
         }
 
         data {
-            args '--mod', 'mccreateshader', '--all', '--output', file('src/generated/resources/'), '--existing', file('src/main/resources/')
+            args '--mod', 'novacraft', '--all', '--output', file('src/generated/resources/'), '--existing', file('src/main/resources/')
         }
     }
 }
 
 mixin {
-    add sourceSets.main, 'mccreateshader.refmap.json'
+    add sourceSets.main, 'novacraft.refmap.json'
 
-    config 'mccreateshader.mixins.json'
-    config 'mccreateshader-memory.mixins.json'
-    config 'mccreateshader-culling.mixins.json'
-    config 'mccreateshader-performance.mixins.json'
-    config 'mccreateshader-threading.mixins.json'
-    config 'mccreateshader-rendering.mixins.json'
-    config 'mccreateshader-shader.mixins.json'
-    config 'mccreateshader-lod.mixins.json'
-    config 'mccreateshader-ctm.mixins.json'
-    config 'mccreateshader-apple.mixins.json'
-    config 'mccreateshader-gui.mixins.json'
+    config 'novacraft.mixins.json'
+    config 'novacraft-client.mixins.json'
+    config 'novacraft-server.mixins.json'
 }
 
 sourceSets.main.resources { srcDir 'src/generated/resources' }
@@ -92,20 +84,30 @@ dependencies {
     implementation(jarJar('org.xerial:sqlite-jdbc:3.42.0.0')) {
         jarJar.ranged(it, '[3.42.0.0,)')
     }
+
+    // LWJGL Vulkan bindings (header-only, links to system Vulkan loader)
+    implementation 'org.lwjgl:lwjgl-vulkan:3.3.1'
+
+    // LWJGL Shaderc for GLSL → SPIR-V runtime compilation
+    implementation 'org.lwjgl:lwjgl-shaderc:3.3.1'
+    runtimeOnly 'org.lwjgl:lwjgl-shaderc:3.3.1:natives-linux'
+    runtimeOnly 'org.lwjgl:lwjgl-shaderc:3.3.1:natives-macos'
+    runtimeOnly 'org.lwjgl:lwjgl-shaderc:3.3.1:natives-macos-arm64'
+    runtimeOnly 'org.lwjgl:lwjgl-shaderc:3.3.1:natives-windows'
 }
 
 jar {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes([
-                "Specification-Title"     : "mccreateshader",
+                "Specification-Title"     : "novacraft",
                 "Specification-Vendor"    : "ImperialArchitects",
                 "Specification-Version"   : "1",
                 "Implementation-Title"    : project.name,
                 "Implementation-Version"  : project.jar.archiveVersion,
                 "Implementation-Vendor"   : "ImperialArchitects",
                 "Implementation-Timestamp": new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
-                "MixinConfigs"            : "mccreateshader.mixins.json,mccreateshader-memory.mixins.json,mccreateshader-culling.mixins.json,mccreateshader-performance.mixins.json,mccreateshader-threading.mixins.json,mccreateshader-rendering.mixins.json,mccreateshader-shader.mixins.json,mccreateshader-lod.mixins.json,mccreateshader-ctm.mixins.json,mccreateshader-apple.mixins.json,mccreateshader-gui.mixins.json"
+                "MixinConfigs"            : "novacraft.mixins.json,novacraft-client.mixins.json,novacraft-server.mixins.json"
         ])
     }
 }
@@ -135,7 +137,7 @@ compileJava.doLast {
         copy {
             from refmap
             into "${buildDir}/resources/main"
-            rename { 'mccreateshader.refmap.json' }
+            rename { 'novacraft.refmap.json' }
         }
     }
 }

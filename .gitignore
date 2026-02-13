@@ -2,9 +2,21 @@
 build/
 .gradle/
 
-# IDE
-.idea/
-*.iml
+# IDE — IntelliJ
+# Track project-level configs (run configs, compiler, gradle, modules) per branch
+# so each branch can define its own mod loader / MC version / run targets.
+# Ignore user-specific and auto-generated files.
+.idea/workspace.xml
+.idea/libraries/
+.idea/shelf/
+.idea/copilot*.xml
+.idea/material_theme*.xml
+.idea/queries/
+.idea/dataSources/
+.idea/dataSources.local.xml
+.idea/httpRequests/
+
+# IDE — other
 *.ipr
 *.iws
 .vscode/
@@ -27,3 +39,7 @@ src/generated/
 
 # Secrets
 *.env
+
+# Decompiled / reference classes (at repo root)
+/com/
+/patches/

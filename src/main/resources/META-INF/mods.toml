@@ -3,25 +3,25 @@ loaderVersion="[47,)"
 license="All Rights Reserved"
 
 [[mods]]
-modId="mccreateshader"
+modId="novacraft"
 version="${file.jarVersion}"
-displayName="McCreateShader"
+displayName="NovaCraft Renderer"
 authors="Imperial Architects"
 description='''
 Integrated performance and rendering mod for Minecraft Forge 1.20.1.
 Combines chunk rendering optimization, shader pack support, LOD rendering,
-memory optimization, and Apple Silicon-specific enhancements.
+memory optimization, Vulkan backend, and Apple Silicon-specific enhancements.
 Compatible with Create mod.
 '''
 
-[[dependencies.mccreateshader]]
+[[dependencies.novacraft]]
     modId="forge"
     mandatory=true
     versionRange="[47,)"
     ordering="NONE"
     side="BOTH"
 
-[[dependencies.mccreateshader]]
+[[dependencies.novacraft]]
     modId="minecraft"
     mandatory=true
     versionRange="[1.20.1,1.21)"

@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.novacraft.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "novacraft.refmap.json",
+  "plugin": "com.novacraft.mixin.NovaCraftMixinPlugin",
+  "mixins": [],
+  "client": [],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
