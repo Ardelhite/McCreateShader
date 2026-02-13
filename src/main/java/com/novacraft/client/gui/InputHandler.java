@@ -4,30 +4,22 @@ import com.novacraft.forge.NovaCraftMod;
 import com.novacraft.client.gui.VideoSettingsScreen;
 import com.novacraft.client.gui.ShaderPackSelectionScreen;
 import net.minecraft.client.Minecraft;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.client.event.InputEvent;
-import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
 
 /**
  * Handles keybinding registration and input processing for NovaCraftMod.
- *
- * Key bindings:
- *   F8 — Open NovaCraftMod settings screen
- *   (unbound) — Toggle debug overlay
- *   (unbound) — Open shader pack selection
  */
-@Mod.EventBusSubscriber(modid = NovaCraftMod.MOD_ID, value = Dist.CLIENT)
+@EventBusSubscriber(modid = NovaCraftMod.MOD_ID, value = Dist.CLIENT)
 public class InputHandler {
 
-    /**
-     * Process key presses each tick.
-     */
     @SubscribeEvent
     public static void onKeyInput(InputEvent.Key event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.screen != null) return; // Don't process when GUI is open
+        if (mc.screen != null) return;
 
         if (KeyBindings.OPEN_SETTINGS.consumeClick()) {
             mc.setScreen(new VideoSettingsScreen(null));
@@ -42,11 +34,7 @@ public class InputHandler {
         }
     }
 
-    /**
-     * Register key bindings. Called on MOD event bus.
-     * Separate class needed because RegisterKeyMappingsEvent is on MOD bus.
-     */
-    @Mod.EventBusSubscriber(modid = NovaCraftMod.MOD_ID, value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
+    @EventBusSubscriber(modid = NovaCraftMod.MOD_ID, value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)
     public static class ModBusHandler {
         @SubscribeEvent
         public static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {

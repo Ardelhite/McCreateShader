@@ -1,19 +1,19 @@
 package com.novacraft.forge;
 
-import net.minecraftforge.common.ForgeConfigSpec;
-import net.minecraftforge.fml.ModLoadingContext;
-import net.minecraftforge.fml.config.ModConfig;
+import net.neoforged.neoforge.common.ModConfigSpec;
+import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.config.ModConfig;
 
 import com.novacraft.core.config.*;
 
 /**
- * Master configuration class. Builds ForgeConfigSpec and wraps values
+ * Master configuration class. Builds ModConfigSpec and wraps values
  * as platform-independent ConfigValue instances. Registers CLIENT and COMMON configs.
  */
 public final class ForgeConfigBridge {
 
-    public static final ForgeConfigSpec CLIENT_SPEC;
-    public static final ForgeConfigSpec COMMON_SPEC;
+    public static final ModConfigSpec CLIENT_SPEC;
+    public static final ModConfigSpec COMMON_SPEC;
 
     public static final RenderingConfig RENDERING;
     public static final ShaderConfig SHADER;
@@ -25,24 +25,30 @@ public final class ForgeConfigBridge {
     public static final ThreadingConfig THREADING;
     public static final AppleSiliconConfig APPLE_SILICON;
 
-    /** Wraps a ForgeConfigSpec value as a platform-independent ConfigValue. */
+    /** Wraps a ModConfigSpec value as a platform-independent ConfigValue. */
     private static class ForgeConfigVal<T> implements ConfigValue<T> {
-        private final ForgeConfigSpec.ConfigValue<T> wrapped;
+        private final ModConfigSpec.ConfigValue<T> wrapped;
         private final T defaultValue;
 
-        ForgeConfigVal(ForgeConfigSpec.ConfigValue<T> wrapped, T defaultValue) {
+        ForgeConfigVal(ModConfigSpec.ConfigValue<T> wrapped, T defaultValue) {
             this.wrapped = wrapped;
             this.defaultValue = defaultValue;
         }
 
-        @Override public T get() { return wrapped.get(); }
+        @Override public T get() {
+            try {
+                return wrapped.get();
+            } catch (IllegalStateException e) {
+                return defaultValue;
+            }
+        }
         @Override public void set(T value) { wrapped.set(value); }
         @Override public T getDefault() { return defaultValue; }
     }
 
     static {
         // ======== Client config (rendering, shaders, visual settings) ========
-        ForgeConfigSpec.Builder cb = new ForgeConfigSpec.Builder();
+        ModConfigSpec.Builder cb = new ModConfigSpec.Builder();
 
         // -- Rendering --
         cb.comment("Rendering optimization settings").push("rendering");
@@ -161,7 +167,7 @@ public final class ForgeConfigBridge {
         CLIENT_SPEC = cb.build();
 
         // ======== Common config (memory, performance, threading) ========
-        ForgeConfigSpec.Builder sb = new ForgeConfigSpec.Builder();
+        ModConfigSpec.Builder sb = new ModConfigSpec.Builder();
 
         // -- Memory --
         sb.comment("Memory optimization settings (FerriteCore-like)").push("memory");
@@ -225,8 +231,8 @@ public final class ForgeConfigBridge {
 
     private ForgeConfigBridge() {}
 
-    public static void register() {
-        ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, CLIENT_SPEC, "novacraft-client.toml");
-        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, COMMON_SPEC, "novacraft-common.toml");
+    public static void register(ModContainer modContainer) {
+        modContainer.registerConfig(ModConfig.Type.CLIENT, CLIENT_SPEC, "novacraft-client.toml");
+        modContainer.registerConfig(ModConfig.Type.COMMON, COMMON_SPEC, "novacraft-common.toml");
     }
 }

@@ -62,21 +62,19 @@ public class OptionPanel extends AbstractContainerEventHandler implements net.mi
 
         if (currentCategory == null) return;
 
-        int widgetWidth = width - PADDING * 2 - 8; // 8px for scrollbar area
+        int widgetWidth = width - PADDING * 2 - 8;
         int currentY = 0;
 
         for (Group group : currentCategory.groups) {
             List<SettingAccessor<?>> filteredSettings = getFilteredSettings(group);
             if (filteredSettings.isEmpty()) continue;
 
-            // Group header
             SettingWidgets.GroupHeaderWidget header = new SettingWidgets.GroupHeaderWidget(
                     x + PADDING, y + currentY, widgetWidth, group.getDisplayName());
             widgets.add(header);
             children.add(header);
             currentY += SettingWidgets.GROUP_HEADER_HEIGHT + WIDGET_SPACING;
 
-            // Settings within group
             for (SettingAccessor<?> accessor : filteredSettings) {
                 AbstractWidget widget = SettingWidgets.createWidget(
                         x + PADDING, y + currentY, widgetWidth, accessor);
@@ -85,7 +83,7 @@ public class OptionPanel extends AbstractContainerEventHandler implements net.mi
                 currentY += SettingWidgets.WIDGET_HEIGHT + WIDGET_SPACING;
             }
 
-            currentY += 4; // Extra spacing between groups
+            currentY += 4;
         }
 
         contentHeight = currentY;
@@ -107,29 +105,24 @@ public class OptionPanel extends AbstractContainerEventHandler implements net.mi
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        // Panel background
         guiGraphics.fill(x, y, x + width, y + height, 0xC0101010);
 
-        // Scissor for scrollable area
         guiGraphics.enableScissor(x, y, x + width, y + height);
 
         int scrollY = (int) -scrollOffset;
         for (AbstractWidget widget : widgets) {
-            // Temporarily adjust Y position for scroll
             int originalY = widget.getY();
             widget.setY(originalY + scrollY);
 
-            // Only render visible widgets
             if (widget.getY() + widget.getHeight() >= y && widget.getY() < y + height) {
                 widget.render(guiGraphics, mouseX, mouseY, partialTick);
             }
 
-            widget.setY(originalY); // Restore
+            widget.setY(originalY);
         }
 
         guiGraphics.disableScissor();
 
-        // Scrollbar
         renderScrollbar(guiGraphics);
     }
 
@@ -139,10 +132,8 @@ public class OptionPanel extends AbstractContainerEventHandler implements net.mi
         int scrollbarX = x + width - 6;
         int scrollbarWidth = 4;
 
-        // Track
         guiGraphics.fill(scrollbarX, y, scrollbarX + scrollbarWidth, y + height, 0x40FFFFFF);
 
-        // Thumb
         double ratio = (double) height / contentHeight;
         int thumbHeight = Math.max((int)(height * ratio), 16);
         int maxScroll = contentHeight - height;
@@ -152,10 +143,10 @@ public class OptionPanel extends AbstractContainerEventHandler implements net.mi
     }
 
     @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (isMouseOver(mouseX, mouseY)) {
             int maxScroll = Math.max(0, contentHeight - height);
-            scrollOffset = Mth.clamp(scrollOffset - delta * 10, 0, maxScroll);
+            scrollOffset = Mth.clamp(scrollOffset - scrollY * 10, 0, maxScroll);
             return true;
         }
         return false;
@@ -165,14 +156,12 @@ public class OptionPanel extends AbstractContainerEventHandler implements net.mi
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (!isMouseOver(mouseX, mouseY)) return false;
 
-        // Adjust mouse Y for scroll offset
         double adjustedMouseY = mouseY + scrollOffset;
         for (AbstractWidget widget : widgets) {
             int wTop = widget.getY();
             int wBottom = wTop + widget.getHeight();
             if (mouseX >= widget.getX() && mouseX < widget.getX() + widget.getWidth()
                     && adjustedMouseY >= wTop && adjustedMouseY < wBottom) {
-                // Temporarily set position for click handling
                 int scrollY = (int) -scrollOffset;
                 widget.setY(wTop + scrollY);
                 boolean result = widget.mouseClicked(mouseX, mouseY, button);

@@ -4,7 +4,7 @@ import com.novacraft.client.render.terrain.DynamicModelLoader;
 import net.minecraft.client.renderer.block.BlockModelShaper;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraftforge.registries.ForgeRegistries;
+import net.minecraft.core.registries.BuiltInRegistries;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -27,7 +27,7 @@ public class PerfModelManagerMixin {
                                              CallbackInfoReturnable<BakedModel> cir) {
         // Sample every 1000th access to reduce overhead
         if (++mccs$accessCount % 1000 == 0) {
-            DynamicModelLoader.recordModelAccess(ForgeRegistries.BLOCKS.getKey(state.getBlock()));
+            DynamicModelLoader.recordModelAccess(BuiltInRegistries.BLOCK.getKey(state.getBlock()));
         }
     }
 }

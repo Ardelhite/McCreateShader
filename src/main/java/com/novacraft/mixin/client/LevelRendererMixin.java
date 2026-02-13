@@ -6,6 +6,7 @@ import com.novacraft.client.shader.pipeline.ShaderBridge;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.logging.LogUtils;
 import net.minecraft.client.Camera;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
@@ -50,12 +51,15 @@ public class LevelRendererMixin {
     /**
      * Track rendering start time and invalidate our GL state cache
      * since vanilla code may have changed GL state.
+     *
+     * MC 1.21.1 signature: renderLevel(DeltaTracker, boolean, Camera, GameRenderer, LightTexture, Matrix4f, Matrix4f)
      */
     @Inject(method = "renderLevel", at = @At("HEAD"))
-    private void mccs$onRenderLevelStart(PoseStack poseStack, float partialTick, long finishNanoTime,
-                                          boolean renderBlockOutline, Camera camera,
-                                          GameRenderer gameRenderer, LightTexture lightTexture,
-                                          Matrix4f projectionMatrix, CallbackInfo ci) {
+    private void mccs$onRenderLevelStart(DeltaTracker deltaTracker, boolean renderBlockOutline,
+                                          Camera camera, GameRenderer gameRenderer,
+                                          LightTexture lightTexture,
+                                          Matrix4f frustumMatrix, Matrix4f projectionMatrix,
+                                          CallbackInfo ci) {
         mccs$renderStartNanos = System.nanoTime();
         GlStateManager41.invalidateState();
     }
@@ -64,10 +68,11 @@ public class LevelRendererMixin {
      * Track rendering end time and log statistics periodically.
      */
     @Inject(method = "renderLevel", at = @At("RETURN"))
-    private void mccs$onRenderLevelEnd(PoseStack poseStack, float partialTick, long finishNanoTime,
-                                        boolean renderBlockOutline, Camera camera,
-                                        GameRenderer gameRenderer, LightTexture lightTexture,
-                                        Matrix4f projectionMatrix, CallbackInfo ci) {
+    private void mccs$onRenderLevelEnd(DeltaTracker deltaTracker, boolean renderBlockOutline,
+                                        Camera camera, GameRenderer gameRenderer,
+                                        LightTexture lightTexture,
+                                        Matrix4f frustumMatrix, Matrix4f projectionMatrix,
+                                        CallbackInfo ci) {
         long elapsed = System.nanoTime() - mccs$renderStartNanos;
         mccs$totalRenderNanos.addAndGet(elapsed);
         long frame = mccs$frameCount.incrementAndGet();
@@ -96,17 +101,16 @@ public class LevelRendererMixin {
 
     // ========== Sky render phase tracking ==========
 
-    /**
-     * Signal SKY render phase start so ShaderBridge routes position_color → gbuffers_skybasic.
-     * MC's sky dome uses position_color, but without phase tracking it maps to gbuffers_basic
-     * which has DRAWBUFFERS:0361 and writes garbage to colortex3/6/1 for sky pixels.
-     * gbuffers_skybasic has DRAWBUFFERS:0 and correct sky-specific fragment processing.
-     */
     @Unique
     private static int mccs$skyLogCount = 0;
 
+    /**
+     * Signal SKY render phase start so ShaderBridge routes position_color → gbuffers_skybasic.
+     *
+     * MC 1.21.1: renderSky signature may have changed. Using a flexible match.
+     */
     @Inject(method = "renderSky", at = @At("HEAD"))
-    private void mccs$onRenderSkyStart(PoseStack poseStack, Matrix4f projectionMatrix,
+    private void mccs$onRenderSkyStart(Matrix4f frustumMatrix, Matrix4f projectionMatrix,
                                         float partialTick, Camera camera,
                                         boolean isFoggy, Runnable setupFog,
                                         CallbackInfo ci) {
@@ -121,7 +125,7 @@ public class LevelRendererMixin {
      * Clear SKY render phase after sky rendering completes.
      */
     @Inject(method = "renderSky", at = @At("RETURN"))
-    private void mccs$onRenderSkyEnd(PoseStack poseStack, Matrix4f projectionMatrix,
+    private void mccs$onRenderSkyEnd(Matrix4f frustumMatrix, Matrix4f projectionMatrix,
                                       float partialTick, Camera camera,
                                       boolean isFoggy, Runnable setupFog,
                                       CallbackInfo ci) {

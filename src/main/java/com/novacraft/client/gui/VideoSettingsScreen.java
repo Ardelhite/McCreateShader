@@ -20,12 +20,6 @@ import java.util.List;
 /**
  * Embeddium/Sodium-style unified video settings screen.
  * Replaces the vanilla VideoSettingsScreen with a sidebar + detail panel layout.
- *
- * Layout:
- *   Top:    [Search box]                          [Shader Packs...]
- *   Left:   Category sidebar
- *   Right:  Scrollable settings detail panel
- *   Bottom: [Apply] [Done]
  */
 public class VideoSettingsScreen extends Screen {
 
@@ -63,12 +57,11 @@ public class VideoSettingsScreen extends Screen {
 
         int contentTop = TOP_BAR_HEIGHT + MARGIN;
         int contentBottom = this.height - BOTTOM_BAR_HEIGHT;
+        int contentHeight = contentBottom - contentTop;
         int panelLeft = MARGIN + SIDEBAR_WIDTH + MARGIN;
         int panelWidth = this.width - panelLeft - MARGIN;
 
         // ---- Top bar ----
-
-        // Search box (left side of top bar)
         searchBox = new EditBox(this.font, MARGIN, MARGIN, this.width / 2 - MARGIN * 2, 20,
                 Component.translatable("mccs.search.placeholder"));
         searchBox.setHint(Component.translatable("mccs.search.placeholder"));
@@ -86,14 +79,14 @@ public class VideoSettingsScreen extends Screen {
 
         // ---- Sidebar ----
         categoryList = new CategoryList(
-                this.minecraft, SIDEBAR_WIDTH, contentBottom - contentTop,
-                contentTop, contentBottom, 20,
+                this.minecraft, SIDEBAR_WIDTH, contentHeight,
+                contentTop, 20,
                 categories, this::onCategorySelected);
-        categoryList.setLeftPos(MARGIN);
+        categoryList.setX(MARGIN);
         addWidget(categoryList);
 
         // ---- Option panel ----
-        optionPanel = new OptionPanel(panelLeft, contentTop, panelWidth, contentBottom - contentTop);
+        optionPanel = new OptionPanel(panelLeft, contentTop, panelWidth, contentHeight);
         addWidget(optionPanel);
 
         // Select first category to populate the panel
@@ -105,7 +98,6 @@ public class VideoSettingsScreen extends Screen {
         int buttonWidth = 80;
         int buttonY = this.height - BOTTOM_BAR_HEIGHT + 4;
 
-        // Apply button (disabled until a setting changes)
         applyButton = Button.builder(
                 Component.translatable("mccs.button.apply"),
                 button -> applySettings())
@@ -114,7 +106,6 @@ public class VideoSettingsScreen extends Screen {
         applyButton.active = false;
         addRenderableWidget(applyButton);
 
-        // Done button
         addRenderableWidget(Button.builder(
                 Component.translatable("mccs.button.done"),
                 button -> onClose())
@@ -137,11 +128,8 @@ public class VideoSettingsScreen extends Screen {
 
     private void applySettings() {
         Minecraft mc = Minecraft.getInstance();
-
-        // Save vanilla options
         this.options.save();
 
-        // Save Forge mod configs
         if (ForgeConfigBridge.CLIENT_SPEC.isLoaded()) {
             ForgeConfigBridge.CLIENT_SPEC.save();
         }
@@ -149,22 +137,15 @@ public class VideoSettingsScreen extends Screen {
             ForgeConfigBridge.COMMON_SPEC.save();
         }
 
-        // Apply resolution / fullscreen changes
         Window window = mc.getWindow();
         window.changeFullscreenVideoMode();
-
-        // Apply VSync
         window.updateVsync(this.options.enableVsync().get());
-
-        // Resize display (applies GUI scale, resolution overrides)
         mc.resizeDisplay();
 
-        // Trigger chunk reload if render distance etc. changed
         if (mc.levelRenderer != null) {
             mc.levelRenderer.allChanged();
         }
 
-        // Re-snapshot so Apply becomes disabled again
         if (dirtyTracker != null) {
             dirtyTracker.resnapshotAll();
         }
@@ -172,32 +153,26 @@ public class VideoSettingsScreen extends Screen {
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(guiGraphics);
+        renderBackground(guiGraphics, mouseX, mouseY, partialTick);
 
-        // Update Apply button state based on dirty tracking
         if (applyButton != null && dirtyTracker != null) {
             applyButton.active = dirtyTracker.isDirty();
         }
 
-        // Render sidebar
         categoryList.render(guiGraphics, mouseX, mouseY, partialTick);
-
-        // Render option panel
         optionPanel.render(guiGraphics, mouseX, mouseY, partialTick);
-
-        // Render top bar widgets + bottom bar widgets (via super)
         super.render(guiGraphics, mouseX, mouseY, partialTick);
     }
 
     @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (optionPanel.isMouseOver(mouseX, mouseY)) {
-            return optionPanel.mouseScrolled(mouseX, mouseY, delta);
+            return optionPanel.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
         }
         if (categoryList.isMouseOver(mouseX, mouseY)) {
-            return categoryList.mouseScrolled(mouseX, mouseY, delta);
+            return categoryList.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
         }
-        return super.mouseScrolled(mouseX, mouseY, delta);
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     @Override
@@ -230,4 +205,3 @@ public class VideoSettingsScreen extends Screen {
         this.minecraft.setScreen(parentScreen);
     }
 }
-

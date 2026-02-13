@@ -5,16 +5,16 @@ import com.novacraft.client.render.backend.GLCapabilities;
 import com.novacraft.core.util.PlatformDetector;
 import com.novacraft.client.gui.DebugOverlay;
 import com.mojang.logging.LogUtils;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import org.slf4j.Logger;
 
 /**
  * Client-side initialization. Handles GL capability detection and client-only setup.
  */
-@Mod.EventBusSubscriber(modid = NovaCraftMod.MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+@EventBusSubscriber(modid = NovaCraftMod.MOD_ID, bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
 public class ForgeClientSetup {
 
     private static final Logger LOGGER = LogUtils.getLogger();

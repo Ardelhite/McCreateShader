@@ -8,6 +8,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Camera;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.GameRenderer;
@@ -19,7 +20,6 @@ import net.minecraft.world.phys.Vec3;
 import com.mojang.logging.LogUtils;
 import org.joml.Matrix4f;
 import com.mojang.blaze3d.platform.GlStateManager;
-import com.mojang.blaze3d.shaders.ProgramManager;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL20;
@@ -61,12 +61,10 @@ public class GameRendererMixin {
      * Before rendering the level: begin shader frame and redirect to scene FBO.
      */
     @Inject(method = "renderLevel", at = @At("HEAD"))
-    private void mccs$onRenderLevelStart(float partialTick, long nanoTime,
-                                          PoseStack poseStack, CallbackInfo ci) {
+    private void mccs$onRenderLevelStart(DeltaTracker deltaTracker, CallbackInfo ci) {
         ShaderPackManager manager = ShaderPackManager.getInstance();
 
         // Process deferred shader load/unload BEFORE any FBO swap.
-        // This ensures FBO destruction doesn't invalidate a mid-frame mainRenderTarget swap.
         manager.processPendingActions();
 
         if (!manager.isShadersActive()) return;
@@ -83,9 +81,6 @@ public class GameRendererMixin {
         mainTarget.frameBufferId = fbManager.getSceneFbo();
 
         // Clear ALL scene FBO color attachments (0-7) and depth.
-        // Complementary Shaders uses colortex6 for normals and colortex7 for markers.
-        // Uncovered pixels (sky, etc.) must have known default values or deferred
-        // lighting passes will read garbage normals → incorrect lighting.
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbManager.getSceneFbo());
         GL20.glDrawBuffers(new int[]{
                 GL30.GL_COLOR_ATTACHMENT0, GL30.GL_COLOR_ATTACHMENT1,
@@ -97,14 +92,10 @@ public class GameRendererMixin {
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
 
         // Initialize colortex1 and colortex6 with default normals (facing camera).
-        // Normal encoding: normal.xyz * 0.5 + 0.5, so (0.5, 0.5, 1.0) = normal(0, 0, 1).
-        // Prevents deferred pass from computing lighting with zero/garbage normals.
         GL30.glClearBufferfv(GL11.GL_COLOR, 1, new float[]{0.5f, 0.5f, 1.0f, 1.0f});
         GL30.glClearBufferfv(GL11.GL_COLOR, 6, new float[]{0.5f, 0.5f, 1.0f, 1.0f});
 
-        // Reset to single draw buffer so non-intercepted MC rendering
-        // (which has one fragment output) doesn't write undefined values to colortex1-7.
-        // ShaderBridge will set proper DRAWBUFFERS when gbuffers programs bind.
+        // Reset to single draw buffer
         GL20.glDrawBuffers(new int[]{GL30.GL_COLOR_ATTACHMENT0});
 
         // Bind via mainRenderTarget so MC's state tracking stays consistent
@@ -121,19 +112,6 @@ public class GameRendererMixin {
 
     /**
      * Cancel view bobbing when shaders are active and capture clean camera matrix.
-     *
-     * In MC 1.20.1, renderLevel() applies bobHurt/bobView to PoseStack BEFORE
-     * camera rotation. By cancelling these calls, the PoseStack stays identity,
-     * and camera rotation (mulPose XRot, YRot) gives a clean camera matrix.
-     *
-     * This is critical for depth buffer consistency: ALL rendering (sky, terrain,
-     * entities) must use the same camera transform. Composite passes reconstruct
-     * world positions via gbufferModelViewInverse (inverse of clean camera).
-     * If the depth buffer was written with bobbed camera, the reconstructed
-     * positions shift with walking → shadow/lighting oscillation.
-     *
-     * Iris handles this the same way: bobbing is removed from the PoseStack
-     * during shader rendering (MixinModelViewBobbing).
      */
     @Redirect(method = "renderLevel",
             at = @At(value = "INVOKE",
@@ -146,10 +124,6 @@ public class GameRendererMixin {
             return;
         }
 
-        // Capture clean camera rotation from Camera angles.
-        // After this redirect returns (with bobHurt skipped), MC applies:
-        //   mulPose(XRot) → mulPose(YRot+180)
-        // giving PoseStack = Rx * Ry = clean camera (no bobbing).
         Camera camera = Minecraft.getInstance().gameRenderer.getMainCamera();
         Matrix4f clean = new Matrix4f();
         clean.rotationX((float) Math.toRadians(camera.getXRot()));
@@ -162,12 +136,10 @@ public class GameRendererMixin {
             mccs$LOGGER.info("[MCCS] Cancelled bobHurt, clean camera: pitch={}, yaw={}, mv[0..3]={},{},{},{}",
                     camera.getXRot(), camera.getYRot(), arr[0], arr[1], arr[2], arr[3]);
         }
-        // bobHurt is NOT called — PoseStack stays unmodified (identity)
     }
 
     /**
      * Cancel view bobbing (bobView) when shaders are active.
-     * See mccs$redirectBobHurt for rationale.
      */
     @Redirect(method = "renderLevel",
             at = @At(value = "INVOKE",
@@ -182,14 +154,13 @@ public class GameRendererMixin {
     /**
      * After rendering the level: capture matrices, execute full shader pipeline,
      * write output to mainRenderTarget, then let MC render GUI on top.
-     *
-     * Iris-style: pipeline runs here (before GUI and blitToScreen), not after blitToScreen.
      */
     @Inject(method = "renderLevel", at = @At("RETURN"))
-    private void mccs$onRenderLevelEnd(float partialTick, long nanoTime,
-                                        PoseStack poseStack, CallbackInfo ci) {
+    private void mccs$onRenderLevelEnd(DeltaTracker deltaTracker, CallbackInfo ci) {
         ShaderPackManager manager = ShaderPackManager.getInstance();
         if (!manager.isShadersActive()) return;
+
+        float partialTick = deltaTracker.getGameTimeDeltaPartialTick(false);
 
         ShaderPipeline pipeline = manager.getActivePipeline();
         FramebufferManager fbManager = manager.getFramebufferManager();
@@ -203,11 +174,6 @@ public class GameRendererMixin {
         if (level == null) return;
 
         // Capture modelView and projection matrices.
-        // Use the CLEAN (non-bobbed) camera matrix captured before bobHurt/bobView.
-        // In Iris, gbufferModelView for composite passes uses the camera rotation
-        // WITHOUT view bobbing. This prevents sunPosition and lighting from
-        // oscillating with walking motion.
-        // Fall back to the bobbed matrix from setTerrainActive() if clean not available.
         float[] modelView;
         float[] projection;
         ShaderBridge bridge = ShaderBridge.getInstance();
@@ -217,7 +183,6 @@ public class GameRendererMixin {
         if (cleanMV != null) {
             modelView = new float[16];
             System.arraycopy(cleanMV, 0, modelView, 0, 16);
-            // Projection doesn't include bobbing — use bridge's or RenderSystem's
             if (bridgeProj != null) {
                 projection = new float[16];
                 System.arraycopy(bridgeProj, 0, projection, 0, 16);
@@ -258,7 +223,7 @@ public class GameRendererMixin {
         // World time and weather
         long worldTime = level.getDayTime();
         float rainStrength = level.getRainLevel(partialTick);
-        float wetness = level.getRainLevel(partialTick); // wetness accumulates but we approximate
+        float wetness = level.getRainLevel(partialTick);
 
         pipeline.captureFrameData(modelView, projection,
                 camX, camY, camZ,
@@ -271,13 +236,13 @@ public class GameRendererMixin {
         // Compute shadow matrices for deferred/composite passes
         pipeline.computeShadowMatrices(celestialAngle);
 
-        // Read center depth and update smoothed value (for auto-exposure, DoF, etc.)
+        // Read center depth and update smoothed value
         pipeline.updateCenterDepthSmooth();
 
-        // End level render phase — gbuffers interception no longer active
+        // End level render phase
         pipeline.setInLevelRender(false);
 
-        // === Execute full shader pipeline (Iris-style: before GUI, before blitToScreen) ===
+        // === Execute full shader pipeline ===
 
         // Restore mainRenderTarget.frameBufferId to original
         int savedFboId = pipeline.getSavedMainFboId();
@@ -315,19 +280,8 @@ public class GameRendererMixin {
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
 
         // === Resync GlStateManager cache ===
-        // Our pipeline used direct GL calls (GL11/GL20/GL30) that bypass GlStateManager's
-        // internal cache. MC's blitToScreen and GUI rendering rely on this cache being
-        // accurate — e.g., GlStateManager._glUseProgram() skips the GL call if the cache
-        // says the program is already bound. If our pipeline left GL state out of sync
-        // with the cache, MC's subsequent rendering (GUI + blitToScreen) may silently fail.
-        //
-        // Fix: use GlStateManager/RenderSystem API to restore state, which updates both
-        // the actual GL state AND the cache.
-
-        // Unbind shader program via GlStateManager to sync activeProgram cache.
-        // Without this, blitToScreen's ShaderInstance.apply() may see cache==blitProgramId
-        // and skip the glUseProgram call, leaving program 0 active → blit produces nothing.
-        ProgramManager.glUseProgram(0);
+        // Unbind shader program via GL20 to sync state.
+        GL20.glUseProgram(0);
 
         // Prepare mainRenderTarget for GUI rendering on top of pipeline output.
         GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, savedFboId);
@@ -364,50 +318,39 @@ public class GameRendererMixin {
 
     /**
      * Capture environment data from Minecraft's game state for shader uniforms.
-     * Reads light levels, fog, sky color, gamma, night vision, etc.
      */
     @Unique
     private static void mccs$captureEnvironment(ShaderPipeline pipeline, Minecraft mc,
                                                  Camera camera, ClientLevel level, float partialTick) {
-        // Eye brightness: block light + sky light at camera position (0-240 scale)
         BlockPos cameraBlockPos = camera.getBlockPosition();
         int blockLight = level.getBrightness(LightLayer.BLOCK, cameraBlockPos);
         int skyLight = level.getBrightness(LightLayer.SKY, cameraBlockPos);
-        // Iris/OptiFine scale: raw light level (0-15) * 16 → 0-240
         int eyeBrightnessX = blockLight * 16;
         int eyeBrightnessY = skyLight * 16;
 
-        // Screen brightness: Options.gamma (0.0 = Moody, 1.0 = Bright)
         float screenBrightness = mc.options.gamma().get().floatValue();
 
-        // Fog color from RenderSystem (set by FogRenderer.setupColor during rendering)
         float[] fogColor = RenderSystem.getShaderFogColor();
         float fogR = fogColor[0];
         float fogG = fogColor[1];
         float fogB = fogColor[2];
 
-        // Fog distances from RenderSystem
         float fogStart = RenderSystem.getShaderFogStart();
         float fogEnd = RenderSystem.getShaderFogEnd();
 
-        // Sky color from ClientLevel
         Vec3 skyColor = level.getSkyColor(camera.getPosition(), partialTick);
         float skyR = (float) skyColor.x;
         float skyG = (float) skyColor.y;
         float skyB = (float) skyColor.z;
 
-        // Night vision effect
         float nightVision = 0.0f;
         if (mc.player != null && mc.player.hasEffect(MobEffects.NIGHT_VISION)) {
             nightVision = 1.0f;
         }
 
-        // Near/far clip planes
-        // MC uses 0.05 near clip, far = render distance * 16 (chunks to blocks)
         float near = 0.05f;
         float far = mc.options.renderDistance().get() * 16.0f;
 
-        // Is eye in water? 0=air, 1=water, 2=lava
         int isEyeInWater = 0;
         FogType fogType = camera.getFluidInCamera();
         if (fogType == FogType.WATER) {
@@ -416,24 +359,17 @@ public class GameRendererMixin {
             isEyeInWater = 2;
         }
 
-        // Held item light value
         int heldBlockLightValue = 0;
         int heldItemId = 0;
         if (mc.player != null) {
-            // Get light emission from held item's block form
             net.minecraft.world.item.ItemStack heldStack = mc.player.getMainHandItem();
             if (!heldStack.isEmpty() && heldStack.getItem() instanceof net.minecraft.world.item.BlockItem blockItem) {
                 heldBlockLightValue = blockItem.getBlock().defaultBlockState().getLightEmission();
             }
         }
 
-        // Moon phase (0-7)
         int moonPhase = level.getMoonPhase();
-
-        // Eye altitude: camera Y position in world coordinates
         float eyeAltitude = (float) camera.getPosition().y;
-
-        // World day count
         int worldDay = (int)(level.getDayTime() / 24000L);
 
         pipeline.captureEnvironmentData(

@@ -17,9 +17,9 @@ public class CategoryList extends ObjectSelectionList<CategoryList.Entry> {
 
     private final Consumer<Category> onCategorySelected;
 
-    public CategoryList(Minecraft minecraft, int width, int height, int top, int bottom, int itemHeight,
+    public CategoryList(Minecraft minecraft, int width, int height, int top, int itemHeight,
                         List<Category> categories, Consumer<Category> onCategorySelected) {
-        super(minecraft, width, height, top, bottom, itemHeight);
+        super(minecraft, width, height, top, itemHeight);
         this.onCategorySelected = onCategorySelected;
 
         for (Category cat : categories) {
@@ -42,23 +42,23 @@ public class CategoryList extends ObjectSelectionList<CategoryList.Entry> {
 
     @Override
     protected int getScrollbarPosition() {
-        return this.x0 + this.width - 4;
+        return this.getX() + this.getWidth() - 4;
     }
 
     @Override
     public int getRowWidth() {
-        return this.width - 8;
+        return this.getWidth() - 8;
     }
 
     @Override
     public boolean isMouseOver(double mouseX, double mouseY) {
-        return mouseY >= (double)this.y0 && mouseY <= (double)this.y1
-                && mouseX >= (double)this.x0 && mouseX <= (double)this.x1;
+        return mouseY >= (double)this.getY() && mouseY <= (double)this.getBottom()
+                && mouseX >= (double)this.getX() && mouseX <= (double)this.getRight();
     }
 
     @Override
-    protected void renderBackground(GuiGraphics guiGraphics) {
-        guiGraphics.fill(this.x0, this.y0, this.x1, this.y1, 0xC0181818);
+    protected void renderListBackground(GuiGraphics guiGraphics) {
+        guiGraphics.fill(this.getX(), this.getY(), this.getRight(), this.getBottom(), 0xC0181818);
     }
 
     public class Entry extends ObjectSelectionList.Entry<Entry> {

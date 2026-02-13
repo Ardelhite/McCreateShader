@@ -74,7 +74,7 @@ public final class CtmProperties {
             String matchBlocksStr = props.getProperty("matchBlocks", "");
             if (!matchBlocksStr.isEmpty()) {
                 for (String block : matchBlocksStr.trim().split("\\s+")) {
-                    matchBlocks.add(new ResourceLocation(block));
+                    matchBlocks.add(ResourceLocation.parse(block));
                 }
             }
 
@@ -122,7 +122,7 @@ public final class CtmProperties {
         String path = propertiesPath.getPath();
         int lastSlash = path.lastIndexOf('/');
         String dir = lastSlash >= 0 ? path.substring(0, lastSlash) : "";
-        return new ResourceLocation(propertiesPath.getNamespace(), dir);
+        return ResourceLocation.fromNamespaceAndPath(propertiesPath.getNamespace(), dir);
     }
 
     /**
@@ -141,17 +141,17 @@ public final class CtmProperties {
                     int start = Integer.parseInt(range[0]);
                     int end = Integer.parseInt(range[1]);
                     for (int i = start; i <= end; i++) {
-                        tiles.add(new ResourceLocation(basePath.getNamespace(),
+                        tiles.add(ResourceLocation.fromNamespaceAndPath(basePath.getNamespace(),
                                 basePath.getPath() + "/" + i));
                     }
                 } catch (NumberFormatException e) {
                     // Treat as named tile
-                    tiles.add(new ResourceLocation(basePath.getNamespace(),
+                    tiles.add(ResourceLocation.fromNamespaceAndPath(basePath.getNamespace(),
                             basePath.getPath() + "/" + part));
                 }
             } else {
                 // Single tile (numeric or named)
-                tiles.add(new ResourceLocation(basePath.getNamespace(),
+                tiles.add(ResourceLocation.fromNamespaceAndPath(basePath.getNamespace(),
                         basePath.getPath() + "/" + part));
             }
         }

@@ -16,7 +16,7 @@ import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraftforge.registries.ForgeRegistries;
+import net.minecraft.core.registries.BuiltInRegistries;
 import org.slf4j.Logger;
 
 import java.io.InputStream;
@@ -169,7 +169,7 @@ public final class ConnectedTextureManager {
         if (!loaded || !ForgeConfigBridge.CTM.enableCtm.get()) return quad;
         if (world == null || face == null) return quad;
 
-        ResourceLocation blockId = ForgeRegistries.BLOCKS.getKey(state.getBlock());
+        ResourceLocation blockId = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         if (blockId == null) return quad;
 
         // Look up CTM entries for this block
@@ -226,7 +226,7 @@ public final class ConnectedTextureManager {
      * Check if CTM has any entries for a given block.
      */
     public boolean hasCtmForBlock(Block block) {
-        ResourceLocation id = ForgeRegistries.BLOCKS.getKey(block);
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
         return id != null && blockEntries.containsKey(id);
     }
 

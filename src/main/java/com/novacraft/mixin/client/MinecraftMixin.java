@@ -6,6 +6,7 @@ import com.novacraft.client.shader.pipeline.ShaderBridge;
 import com.novacraft.client.shader.pipeline.ShaderPipeline;
 import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ReceivingLevelScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import org.slf4j.Logger;
 import org.spongepowered.asm.mixin.Mixin;
@@ -34,7 +35,7 @@ public class MinecraftMixin {
      * persisting on the title screen.
      */
     @Inject(method = "setLevel", at = @At("HEAD"))
-    private void mccs$onSetLevel(ClientLevel level, CallbackInfo ci) {
+    private void mccs$onSetLevel(ClientLevel level, ReceivingLevelScreen.Reason reason, CallbackInfo ci) {
         if (level == null) {
             mccs$LOGGER.info("[MCCS] setLevel(null): clearing mainRenderTarget and resetting pipeline state");
 

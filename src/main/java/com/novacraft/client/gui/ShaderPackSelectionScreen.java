@@ -18,13 +18,6 @@ import java.util.List;
 
 /**
  * GUI screen for selecting and managing shader packs.
- * Accessible from the video settings or a keybind.
- *
- * Features:
- * - Lists all detected shader packs from shaderpacks/ directory
- * - Shows currently active pack
- * - Apply/Reload/Off buttons
- * - Shader pack info display
  */
 public class ShaderPackSelectionScreen extends Screen {
 
@@ -50,13 +43,12 @@ public class ShaderPackSelectionScreen extends Screen {
         packList = new ShaderPackList(manager.getAvailablePacks());
         addWidget(packList);
 
-        // Buttons - two rows
+        // Buttons
         int buttonRow2Y = this.height - 28;
         int buttonRow1Y = buttonRow2Y - 24;
         int buttonWidth = 80;
         int centerX = this.width / 2;
 
-        // Row 1: Apply, Reload, Off
         applyButton = addRenderableWidget(Button.builder(
                 Component.literal("Apply"), button -> applyShaderPack())
                 .bounds(centerX - buttonWidth - 42, buttonRow1Y, buttonWidth, 20)
@@ -72,7 +64,6 @@ public class ShaderPackSelectionScreen extends Screen {
                 .bounds(centerX + buttonWidth / 2 + 2, buttonRow1Y, buttonWidth, 20)
                 .build());
 
-        // Row 2: Open Folder, Done
         int wideButtonWidth = 150;
         addRenderableWidget(Button.builder(
                 Component.translatable("mccs.shader.openFolder"), button -> openShaderPackFolder())
@@ -89,12 +80,11 @@ public class ShaderPackSelectionScreen extends Screen {
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(guiGraphics);
+        renderBackground(guiGraphics, mouseX, mouseY, partialTick);
         packList.render(guiGraphics, mouseX, mouseY, partialTick);
 
         guiGraphics.drawCenteredString(this.font, this.title, this.width / 2, 8, 0xFFFFFF);
 
-        // Show active pack info
         ShaderPackManager manager = ShaderPackManager.getInstance();
         String activeInfo = manager.isShadersActive()
                 ? "Active: " + manager.getActivePackName()
@@ -113,14 +103,11 @@ public class ShaderPackSelectionScreen extends Screen {
         if (selectedPackName.isEmpty()) return;
         ShaderPackManager manager = ShaderPackManager.getInstance();
 
-        // No-op if same pack is already active
         if (selectedPackName.equals(manager.getActivePackName())) {
             this.minecraft.setScreen(parentScreen);
             return;
         }
 
-        // Show loading screen — it renders one frame of "Loading shaders..."
-        // then triggers the heavy shader compilation on the second frame.
         this.minecraft.setScreen(new ShaderLoadingScreen(parentScreen, selectedPackName, false));
     }
 
@@ -130,7 +117,6 @@ public class ShaderPackSelectionScreen extends Screen {
 
     private void disableShaders() {
         ShaderPackManager.getInstance().requestUnloadShaderPack();
-        // Clear config
         ForgeConfigBridge.SHADER.shaderPackName.set("");
         if (ForgeConfigBridge.CLIENT_SPEC.isLoaded()) {
             ForgeConfigBridge.CLIENT_SPEC.save();
@@ -163,7 +149,6 @@ public class ShaderPackSelectionScreen extends Screen {
                     ShaderPackSelectionScreen.this.width,
                     ShaderPackSelectionScreen.this.height - 64,
                     32,
-                    ShaderPackSelectionScreen.this.height - 58,
                     18);
 
             for (String pack : packs) {
@@ -173,12 +158,12 @@ public class ShaderPackSelectionScreen extends Screen {
 
         @Override
         protected int getScrollbarPosition() {
-            return this.width - 6;
+            return this.getWidth() - 6;
         }
 
         @Override
         public int getRowWidth() {
-            return this.width - 20;
+            return this.getWidth() - 20;
         }
 
         private class Entry extends ObjectSelectionList.Entry<Entry> {

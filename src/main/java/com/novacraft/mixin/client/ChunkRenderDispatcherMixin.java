@@ -2,8 +2,7 @@ package com.novacraft.mixin.client;
 
 import com.novacraft.client.render.terrain.ChunkRenderManager;
 import com.mojang.logging.LogUtils;
-import net.minecraft.client.renderer.chunk.ChunkRenderDispatcher;
-import net.minecraft.client.renderer.chunk.RenderRegionCache;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import org.slf4j.Logger;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -15,10 +14,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Hooks into ChunkRenderDispatcher to profile chunk compilation.
+ * Hooks into SectionRenderDispatcher to profile chunk compilation.
  * Tracks compilation throughput and timing to measure optimization impact.
+ *
+ * NOTE: This mixin is currently disabled in the mixin config (1.21.1 migration).
+ * Method targets need verification against 1.21.1 SectionRenderDispatcher API.
  */
-@Mixin(ChunkRenderDispatcher.class)
+@Mixin(SectionRenderDispatcher.class)
 public class ChunkRenderDispatcherMixin {
 
     @Unique
@@ -32,34 +34,4 @@ public class ChunkRenderDispatcherMixin {
 
     @Unique
     private static long mccs$lastLogTime = 0;
-
-    /**
-     * Profile synchronous chunk rebuild.
-     */
-    @Inject(method = "rebuildChunkSync", at = @At("HEAD"))
-    private void mccs$onRebuildChunkSyncStart(ChunkRenderDispatcher.RenderChunk renderChunk,
-                                               RenderRegionCache regionCache,
-                                               CallbackInfo ci) {
-        mccs$syncCompileCount.incrementAndGet();
-    }
-
-    /**
-     * Periodically log compilation stats.
-     * Hook into rebuildChunkSync RETURN to measure timing.
-     */
-    @Inject(method = "rebuildChunkSync", at = @At("RETURN"))
-    private void mccs$onRebuildChunkSyncEnd(ChunkRenderDispatcher.RenderChunk renderChunk,
-                                             RenderRegionCache regionCache,
-                                             CallbackInfo ci) {
-        long now = System.nanoTime();
-        if (now - mccs$lastLogTime > 60_000_000_000L) {
-            mccs$lastLogTime = now;
-            int count = mccs$syncCompileCount.getAndSet(0);
-            if (count > 0) {
-                ChunkRenderManager mgr = ChunkRenderManager.getInstance();
-                mccs$logger.debug("Chunk compilation: syncRebuilds={}, totalSections={}, regions={}",
-                        count, mgr.getTotalSections(), mgr.getTotalRegions());
-            }
-        }
-    }
 }

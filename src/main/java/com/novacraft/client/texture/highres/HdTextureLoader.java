@@ -127,7 +127,7 @@ public final class HdTextureLoader {
                 if (path.endsWith(".png")) {
                     path = path.substring(0, path.length() - 4);
                 }
-                additionalTextures.add(new ResourceLocation(loc.getNamespace(), path));
+                additionalTextures.add(ResourceLocation.fromNamespaceAndPath(loc.getNamespace(), path));
             }
         }
 
