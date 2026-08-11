@@ -39,6 +39,12 @@ public abstract class LevelRendererMixin {
                                                    double z, org.joml.Matrix4f modelView,
                                                    org.joml.Matrix4f projection,
                                                    CallbackInfo callback) {
+        // Recorded before the suppression decision on purpose: the mirror must
+        // see the pass whether or not GL is allowed to draw it, or suppressing
+        // GL terrain would blind the Vulkan copy of the same pass.
+        com.novacraftshader.integration.TerrainMirror.captureSolidPass(type, x, y, z,
+                modelView, projection,
+                ((LevelRendererAccessor) this).novacraftshader$visibleSections());
         if (RenderPath.beginSectionLayer(type)) {
             callback.cancel();
         }

@@ -36,7 +36,7 @@ public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
     public void onLoad(String mixinPackage) {
         interceptionEnabled = DevMode.isRenderInterceptionEnabled();
         vulkanWindowEnabled = DevMode.isVulkanWindowEnabled();
-        if (interceptionEnabled) {
+        if (interceptionEnabled || vulkanWindowEnabled) {
             RenderPath.markIntercepting();
         }
         // No logger here: this runs during class loading, before the mod's own
@@ -46,14 +46,18 @@ public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        // Two independent gates for two independent experiments. The render
-        // interception seam and the window swap can be enabled separately;
-        // each mixin belongs to exactly one of them.
+        // Two gates. The window-swap group (window creation, the flip seam,
+        // the terrain mirror taps) rides on the Vulkan-window property; the
+        // LevelRenderer seam is shared -- suppression experiments use it alone,
+        // and the window mode needs it to record the terrain pass.
         if (mixinClassName.endsWith(".WindowMixin")
-                || mixinClassName.endsWith(".RenderSystemMixin")) {
+                || mixinClassName.endsWith(".RenderSystemMixin")
+                || mixinClassName.endsWith(".VertexBufferMixin")) {
             return vulkanWindowEnabled;
         }
-        return interceptionEnabled;
+        // LevelRendererMixin casts its owner to LevelRendererAccessor, so the
+        // accessor must be applied whenever the seam is.
+        return interceptionEnabled || vulkanWindowEnabled;
     }
 
     @Override

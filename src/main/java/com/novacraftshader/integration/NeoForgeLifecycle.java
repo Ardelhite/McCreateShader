@@ -110,6 +110,10 @@ public final class NeoForgeLifecycle {
         // this is the first moment the Vulkan context exists; the flip seam
         // has been skipping frames until now.
         if (VulkanWindowMode.isActive()) {
+            // The mirror first: chunk meshes start flowing the moment a world
+            // loads, and any mesh uploaded before installation is simply never
+            // mirrored until its section rebuilds.
+            TerrainMirror.install(vulkan);
             VulkanWindowMode.setPresenter(new WindowVulkanPresenter(vulkan));
         }
 
@@ -140,6 +144,11 @@ public final class NeoForgeLifecycle {
         VulkanWindowMode.setPresenter(null);
         if (presenter != null) {
             presenter.close();
+        }
+        if (TerrainMirror.isInstalled()) {
+            // After the presenter's device wait, so nothing still reads the
+            // mirrored buffers.
+            TerrainMirror.uninstall();
         }
         VulkanContext context = vulkan;
         vulkan = null;

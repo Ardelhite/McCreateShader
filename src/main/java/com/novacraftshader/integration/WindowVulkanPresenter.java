@@ -8,6 +8,7 @@ import com.novacraftshader.core.GraphicsPipeline;
 import com.novacraftshader.core.LogicalDevice;
 import com.novacraftshader.core.RenderTarget;
 import com.novacraftshader.core.Swapchain;
+import com.novacraftshader.core.TerrainPipeline;
 import com.novacraftshader.core.VulkanContext;
 import com.novacraftshader.core.VulkanResult;
 import com.novacraftshader.graphics.SceneRenderer;
@@ -78,11 +79,27 @@ public final class WindowVulkanPresenter {
     private CommandPool commands;
     private RenderTarget target;
     private GraphicsPipeline pipeline;
+    private TerrainPipeline terrainPipeline;
+    private boolean atlasBound;
     private GpuBuffer[] vertexSlots;
     private ByteBuffer vertexScratch;
+    private ByteBuffer pushScratch;
     private final float[] gridFloats = new float[SkyGrid.FLOAT_COUNT];
     private int layerWidth;
     private int layerHeight;
+
+    /**
+     * GL clip space to Vulkan clip space: y flips, z compresses from -1..1 to
+     * 0..1. Applied on the left of the game's own projection so the captured
+     * matrices can be used untouched.
+     */
+    private static final org.joml.Matrix4f CLIP_FIX = new org.joml.Matrix4f(
+            1f, 0f, 0f, 0f,
+            0f, -1f, 0f, 0f,
+            0f, 0f, 0.5f, 0f,
+            0f, 0f, 0.5f, 1f);
+
+    private long terrainDrawsLastFrame;
 
     private final ArrayDeque<CommandPool.Submission> inFlight = new ArrayDeque<>();
     private int consecutiveFailures;
@@ -137,6 +154,8 @@ public final class WindowVulkanPresenter {
         report.put("skippedFrames", skipped);
         report.put("surfaceSize", swapchain == null ? null
                 : swapchain.width() + "x" + swapchain.height());
+        report.put("terrainDrawsLastFrame", terrainDrawsLastFrame);
+        report.put("terrain", TerrainMirror.report());
         report.put("lastError", lastError);
         return report;
     }
@@ -151,6 +170,10 @@ public final class WindowVulkanPresenter {
             inFlight.pollFirst().close();
         }
         closeRenderResources();
+        if (pushScratch != null) {
+            MemoryUtil.memFree(pushScratch);
+            pushScratch = null;
+        }
         if (commands != null) {
             commands.close();
             commands = null;
@@ -187,6 +210,10 @@ public final class WindowVulkanPresenter {
         if (vertexScratch != null) {
             MemoryUtil.memFree(vertexScratch);
             vertexScratch = null;
+        }
+        if (terrainPipeline != null) {
+            terrainPipeline.close();
+            terrainPipeline = null;
         }
         if (pipeline != null) {
             pipeline.close();
@@ -275,6 +302,7 @@ public final class WindowVulkanPresenter {
 
             target.begin(commandBuffer);
             pipeline.draw(commandBuffer, skyVertices, SkyGrid.VERTEX_COUNT);
+            recordTerrain(commandBuffer);
             target.end(commandBuffer);
 
             target.color().transition(commandBuffer,
@@ -309,7 +337,57 @@ public final class WindowVulkanPresenter {
         if (!swapchain.present(imageIndex)) {
             return "presentation reported the swapchain out of date";
         }
+        TerrainMirror.endFrame();
         return null;
+    }
+
+    // ---- the terrain ----
+
+    /**
+     * Plan Phase 4 step 2: the solid terrain pass, drawn from the mirrored
+     * meshes with the matrices and visible-section list the game computed for
+     * this very frame. Runs inside the same render pass as the sky, after it,
+     * with the depth test sorting them out.
+     */
+    private void recordTerrain(org.lwjgl.vulkan.VkCommandBuffer commandBuffer) {
+        terrainDrawsLastFrame = 0;
+        if (terrainPipeline == null || !TerrainMirror.isInstalled()) {
+            return;
+        }
+        java.util.List<TerrainMirror.Pass> passes = TerrainMirror.passes();
+        GpuBuffer quadIndices = TerrainMirror.quadIndexBuffer();
+        if (passes.isEmpty() || quadIndices == null) {
+            return;
+        }
+        GpuImage atlas = TerrainMirror.atlas();
+        if (atlas == null) {
+            return;
+        }
+        if (!atlasBound) {
+            terrainPipeline.bindAtlas(atlas);
+            atlasBound = true;
+        }
+
+        org.joml.Matrix4f base = new org.joml.Matrix4f();
+        org.joml.Matrix4f model = new org.joml.Matrix4f();
+
+        terrainPipeline.bind(commandBuffer);
+        for (TerrainMirror.Pass pass : passes) {
+            // clipFix * projection * view; each section adds its translation.
+            base.set(CLIP_FIX).mul(pass.projection()).mul(pass.view());
+            for (TerrainMirror.SectionDraw section : pass.sections()) {
+                TerrainMirror.Mesh mesh = TerrainMirror.mesh(section.key());
+                if (mesh == null) {
+                    continue;
+                }
+                base.translate(section.offsetX(), section.offsetY(), section.offsetZ(),
+                        model);
+                model.get(0, pushScratch);
+                terrainPipeline.draw(commandBuffer, mesh.vertices(), quadIndices,
+                        mesh.indexCount(), pushScratch);
+                terrainDrawsLastFrame++;
+            }
+        }
     }
 
     // ---- the sky ----
@@ -496,6 +574,15 @@ public final class WindowVulkanPresenter {
             return "Sky pipeline creation failed.";
         }
 
+        terrainPipeline = TerrainPipeline.create(context, device, target,
+                context.pipelineCacheHandle());
+        if (terrainPipeline == null) {
+            return "Terrain pipeline creation failed.";
+        }
+        // A fresh pipeline means a fresh descriptor set; the atlas must be
+        // written into it again before the next terrain draw.
+        atlasBound = false;
+
         int vertexBytes = SkyGrid.FLOAT_COUNT * Float.BYTES;
         vertexSlots = new GpuBuffer[swapchain.imageCount()];
         for (int i = 0; i < vertexSlots.length; i++) {
@@ -506,6 +593,9 @@ public final class WindowVulkanPresenter {
             }
         }
         vertexScratch = MemoryUtil.memAlloc(vertexBytes);
+        if (pushScratch == null) {
+            pushScratch = MemoryUtil.memAlloc(TerrainPipeline.PUSH_CONSTANT_BYTES);
+        }
         return null;
     }
 

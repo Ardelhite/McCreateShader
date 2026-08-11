@@ -7,8 +7,10 @@
   "refmap": "novacraftshader.refmap.json",
   "client": [
     "LevelRendererMixin",
+    "LevelRendererAccessor",
     "WindowMixin",
-    "RenderSystemMixin"
+    "RenderSystemMixin",
+    "VertexBufferMixin"
   ],
   "injectors": {
     "defaultRequire": 1
