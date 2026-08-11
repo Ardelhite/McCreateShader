@@ -9,6 +9,15 @@
     </content>
     <orderEntry type="inheritedJdk" />
     <orderEntry type="sourceFolder" forTests="false" />
+    <orderEntry type="module-library" scope="PROVIDED">
+      <library name="Gradle: sodium-mod.jar">
+        <CLASSES>
+          <root url="jar://$MODULE_DIR$/../../build/sodium-compile/sodium-mod.jar!/" />
+        </CLASSES>
+        <JAVADOC />
+        <SOURCES />
+      </library>
+    </orderEntry>
     <orderEntry type="module-library">
       <library name="Gradle: neoforge-21.1.248-merged.jar">
         <CLASSES>

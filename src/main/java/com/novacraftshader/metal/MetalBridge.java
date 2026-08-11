@@ -50,8 +50,8 @@ public final class MetalBridge {
     static native long nCreateSodiumPipeline(long device, boolean translucent);
     static native long nCreateDepthState(long device, boolean writeDepth);
     static native long nBeginFrame(long queue, long layer, long depthTexture);
-    static native void nEncodeSkyPass(long context, long pipeline, long buffer,
-                                      int vertexCount);
+    static native void nEncodeSkyPass(long context, long pipeline, long depthState,
+                                      long buffer, int vertexCount);
     static native void nEncodeSodiumBatch(long context, long pipeline,
                                           long depthState, long vertexBuffer,
                                           long indexBuffer, long atlas,
@@ -137,6 +137,53 @@ public final class MetalBridge {
     public static boolean encodeSkyFrame(long layer, long pipeline, long buffer,
                                          int vertexCount) {
         return nEncodeSkyFrame(queue, layer, pipeline, buffer, vertexCount);
+    }
+
+    // ---- frame-scoped replay wrappers ----
+
+    public static long createDepthTexture(int width, int height) {
+        return ensureLoaded() ? nCreateDepthTexture(device, width, height) : 0;
+    }
+
+    public static long createRgbaTexture(int width, int height) {
+        return ensureLoaded() ? nCreateRgbaTexture(device, width, height) : 0;
+    }
+
+    public static void textureUpload(long texture, int width, int height,
+                                     long dataAddress) {
+        nTextureUpload(texture, width, height, dataAddress);
+    }
+
+    public static long createSodiumPipeline(boolean translucent) {
+        return ensureLoaded() ? nCreateSodiumPipeline(device, translucent) : 0;
+    }
+
+    public static long createDepthState(boolean writeDepth) {
+        return ensureLoaded() ? nCreateDepthState(device, writeDepth) : 0;
+    }
+
+    public static long beginFrame(long layer, long depthTexture) {
+        return nBeginFrame(queue, layer, depthTexture);
+    }
+
+    public static void encodeSkyPass(long context, long pipeline, long depthState,
+                                     long buffer, int vertexCount) {
+        nEncodeSkyPass(context, pipeline, depthState, buffer, vertexCount);
+    }
+
+    public static void encodeSodiumBatch(long context, long pipeline, long depthState,
+                                         long vertexBuffer, long indexBuffer,
+                                         long atlas, long lightmap,
+                                         long constantsAddress, int constantsBytes,
+                                         int[] indexCounts, int[] firstIndices,
+                                         int[] baseVertices) {
+        nEncodeSodiumBatch(context, pipeline, depthState, vertexBuffer, indexBuffer,
+                atlas, lightmap, constantsAddress, constantsBytes,
+                indexCounts, firstIndices, baseVertices);
+    }
+
+    public static void endFrame(long context) {
+        nEndFrame(context);
     }
 
     /** Release a native handle obtained from this bridge. Render thread. */

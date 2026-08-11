@@ -64,6 +64,15 @@ public final class SodiumTerrainMirror {
     private static DeviceMemory allocator;
     private static CommandPool commands;
 
+    // Metal-backend storage: the same arenas as shared MTLBuffers, written
+    // through their CPU-visible contents. Entries are {buffer, contents, size}.
+    private static boolean metalMode;
+    private static final Map<Integer, long[]> metalArenas = new HashMap<>();
+    private static final ArrayDeque<long[]> metalRetired = new ArrayDeque<>();
+    private static long metalQuadBuffer;
+    private static long metalQuadContents;
+    private static int metalQuadCapacity;
+
     /** Region arena mirrors, keyed by the GL buffer name Sodium uploads into. */
     private static final Map<Integer, GpuBuffer> arenas = new HashMap<>();
     private static final ArrayDeque<Retired> retired = new ArrayDeque<>();
@@ -103,12 +112,34 @@ public final class SodiumTerrainMirror {
         }
     }
 
+    /** Metal backend: arenas live in shared MTLBuffers, no Vulkan involved. */
+    public static void installMetal() {
+        metalMode = true;
+    }
+
     public static boolean isInstalled() {
-        return allocator != null;
+        return allocator != null || metalMode;
+    }
+
+    public static boolean isMetalMode() {
+        return metalMode;
     }
 
     public static void uninstall() {
         batches.clear();
+        for (long[] arena : metalArenas.values()) {
+            com.novacraftshader.metal.MetalBridge.release(arena[0]);
+        }
+        metalArenas.clear();
+        while (!metalRetired.isEmpty()) {
+            com.novacraftshader.metal.MetalBridge.release(metalRetired.pollFirst()[0]);
+        }
+        if (metalQuadBuffer != 0) {
+            com.novacraftshader.metal.MetalBridge.release(metalQuadBuffer);
+            metalQuadBuffer = 0;
+            metalQuadCapacity = 0;
+        }
+        metalMode = false;
         for (GpuBuffer arena : arenas.values()) {
             arena.close();
         }
@@ -131,6 +162,17 @@ public final class SodiumTerrainMirror {
 
     /** Sodium is staging mesh bytes into a region arena; mirror them. */
     public static void captureUpload(int bufferHandle, ByteBuffer data, long offset) {
+        if (metalMode) {
+            int length = data.remaining();
+            long[] arena = metalArenaFor(bufferHandle, offset + length);
+            if (arena != null) {
+                MemoryUtil.memCopy(MemoryUtil.memAddress(data),
+                        arena[1] + offset, length);
+                uploads++;
+                uploadedBytes += length;
+            }
+            return;
+        }
         if (allocator == null) {
             return;
         }
@@ -151,6 +193,19 @@ public final class SodiumTerrainMirror {
      */
     public static void captureCopy(int srcHandle, int dstHandle,
                                    long readOffset, long writeOffset, long bytes) {
+        if (metalMode) {
+            long[] source = metalArenas.get(srcHandle);
+            if (source == null || bytes <= 0) {
+                return;
+            }
+            long[] destination = metalArenaFor(dstHandle, writeOffset + bytes);
+            if (destination != null) {
+                MemoryUtil.memCopy(source[1] + readOffset,
+                        destination[1] + writeOffset, bytes);
+                gpuCopies++;
+            }
+            return;
+        }
         if (allocator == null || bytes <= 0) {
             return;
         }
@@ -212,7 +267,7 @@ public final class SodiumTerrainMirror {
     /** A multi-draw batch is being executed; record it for the presenter. */
     public static void captureBatch(int size, long pElementCount, long pElementPointer,
                                     long pBaseVertex) {
-        if (allocator == null || passModelView == null || size <= 0) {
+        if (!isInstalled() || passModelView == null || size <= 0) {
             return;
         }
         if (passTranslucent && regionIndexBufferHandle == 0) {
@@ -239,7 +294,11 @@ public final class SodiumTerrainMirror {
             for (int i = 0; i < size; i++) {
                 maxIndex = Math.max(maxIndex, firstIndices[i] + counts[i]);
             }
-            TerrainMirror.ensureQuadCapacity((maxIndex + 5) / 6);
+            if (metalMode) {
+                ensureMetalQuadCapacity((maxIndex + 5) / 6);
+            } else {
+                TerrainMirror.ensureQuadCapacity((maxIndex + 5) / 6);
+            }
         }
 
         capturedBatches++;
@@ -264,11 +323,34 @@ public final class SodiumTerrainMirror {
         return arena;
     }
 
+    /** The Metal arena for a region, or null. Entries are {buffer, contents, size}. */
+    public static long[] metalArena(int bufferHandle) {
+        long[] arena = metalArenas.get(bufferHandle);
+        if (arena == null) {
+            arenaMisses++;
+        }
+        return arena;
+    }
+
+    public static long metalQuadIndexBuffer() {
+        return metalQuadBuffer;
+    }
+
     /** Forget the frame and age retired arenas. Called every flip. */
     public static void endFrame() {
         batches.clear();
         passModelView = null;
         passProjection = null;
+        int pendingMetal = metalRetired.size();
+        for (int i = 0; i < pendingMetal; i++) {
+            long[] entry = metalRetired.pollFirst();
+            if (entry[1] <= 1) {
+                com.novacraftshader.metal.MetalBridge.release(entry[0]);
+            } else {
+                entry[1]--;
+                metalRetired.addLast(entry);
+            }
+        }
         int pending = retired.size();
         for (int i = 0; i < pending; i++) {
             Retired entry = retired.pollFirst();
@@ -295,6 +377,59 @@ public final class SodiumTerrainMirror {
     }
 
     // ---- internals ----
+
+    private static long[] metalArenaFor(int bufferHandle, long needed) {
+        long[] arena = metalArenas.get(bufferHandle);
+        if (arena != null && needed <= arena[2]) {
+            return arena;
+        }
+        long capacity = arena == null ? 1 << 20 : arena[2];
+        while (capacity < needed) {
+            capacity *= 2;
+        }
+        long grown = com.novacraftshader.metal.MetalBridge.createSharedBuffer(capacity);
+        if (grown == 0) {
+            return null;
+        }
+        long contents = com.novacraftshader.metal.MetalBridge.bufferContents(grown);
+        if (arena != null) {
+            MemoryUtil.memCopy(arena[1], contents, arena[2]);
+            metalRetired.addLast(new long[]{arena[0], RETIRE_FRAMES});
+        }
+        long[] entry = {grown, contents, capacity};
+        metalArenas.put(bufferHandle, entry);
+        return entry;
+    }
+
+    private static void ensureMetalQuadCapacity(int quads) {
+        if (quads <= metalQuadCapacity) {
+            return;
+        }
+        int capacity = Math.max(quads, Math.max(4096, metalQuadCapacity * 2));
+        long grown = com.novacraftshader.metal.MetalBridge.createSharedBuffer(
+                (long) capacity * 6 * Integer.BYTES);
+        if (grown == 0) {
+            return;
+        }
+        long contents = com.novacraftshader.metal.MetalBridge.bufferContents(grown);
+        long cursor = contents;
+        for (int quad = 0; quad < capacity; quad++) {
+            int base = quad * 4;
+            MemoryUtil.memPutInt(cursor, base);
+            MemoryUtil.memPutInt(cursor + 4, base + 1);
+            MemoryUtil.memPutInt(cursor + 8, base + 2);
+            MemoryUtil.memPutInt(cursor + 12, base + 2);
+            MemoryUtil.memPutInt(cursor + 16, base + 3);
+            MemoryUtil.memPutInt(cursor + 20, base);
+            cursor += 24;
+        }
+        if (metalQuadBuffer != 0) {
+            metalRetired.addLast(new long[]{metalQuadBuffer, RETIRE_FRAMES});
+        }
+        metalQuadBuffer = grown;
+        metalQuadContents = contents;
+        metalQuadCapacity = capacity;
+    }
 
     /** The mirror for a region arena, grown to hold {@code needed} bytes. */
     private static GpuBuffer arenaFor(int bufferHandle, long needed) {

@@ -114,9 +114,10 @@ public final class NeoForgeLifecycle {
             // loads, and any mesh uploaded before installation is simply never
             // mirrored until its section rebuilds.
             if ("metal".equals(com.novacraftshader.DevMode.windowBackend())) {
-                // The native bridge's pass replay (B3). Only the sky slice so
-                // far; the mirrors stay uninstalled since nothing replays them
-                // on this backend yet.
+                // The native bridge's pass replay (B3): sky plus Sodium
+                // terrain so far, so only the Sodium mirror is needed. The
+                // vanilla-terrain and immediate mirrors wait for their passes.
+                SodiumTerrainMirror.installMetal();
                 VulkanWindowMode.setMetalPresenter(new MetalPresenter());
             } else {
                 TerrainMirror.install(vulkan);

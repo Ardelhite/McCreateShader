@@ -113,6 +113,7 @@ Java_com_novacraftshader_metal_MetalBridge_nCreateSkyPipeline(JNIEnv *, jclass,
         descriptor.vertexFunction = [library newFunctionWithName:@"sky_vertex"];
         descriptor.fragmentFunction = [library newFunctionWithName:@"sky_fragment"];
         descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         id<MTLRenderPipelineState> state =
                 [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
         if (state == nil) {
@@ -407,6 +408,7 @@ JNIEXPORT void JNICALL
 Java_com_novacraftshader_metal_MetalBridge_nEncodeSkyPass(JNIEnv *, jclass,
                                                           jlong contextHandle,
                                                           jlong pipelineHandle,
+                                                          jlong depthStateHandle,
                                                           jlong bufferHandle,
                                                           jint vertexCount) {
     NCFrameContext *context = (NCFrameContext *)contextHandle;
@@ -414,6 +416,8 @@ Java_com_novacraftshader_metal_MetalBridge_nEncodeSkyPass(JNIEnv *, jclass,
             (__bridge id<MTLRenderCommandEncoder>)context->encoder;
     [encoder setRenderPipelineState:
             (__bridge id<MTLRenderPipelineState>)(void *)pipelineHandle];
+    [encoder setDepthStencilState:
+            (__bridge id<MTLDepthStencilState>)(void *)depthStateHandle];
     [encoder setVertexBuffer:(__bridge id<MTLBuffer>)(void *)bufferHandle
                       offset:0
                      atIndex:0];

@@ -468,6 +468,11 @@ public final class TerrainMirror {
         }
     }
 
+    /** The GL name of the lightmap, for backends with their own upload path. */
+    public static int lightmapGlIdRaw() {
+        return lightmapGlId;
+    }
+
     /** Mirror the 16x16 lightmap the game computed this frame. */
     private static void refreshLightmap() {
         int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);

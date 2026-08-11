@@ -139,6 +139,10 @@ public final class ImmediateMirror {
 
     /** An immediate mesh is about to be drawn by GL; mirror it if entity-like. */
     public static void capture(MeshData mesh) {
+        // The lightmap sniff must run even when this mirror is not installed:
+        // the Metal backend needs the GL name too, and entity draws are the
+        // one moment unit 2 reliably holds it.
+        TerrainMirror.noteLightmapCandidate(RenderSystem.getShaderTexture(2));
         if (allocator == null) {
             return;
         }
@@ -184,9 +188,6 @@ public final class ImmediateMirror {
         int vertexCount = state.vertexCount();
         TerrainMirror.ensureQuadCapacity(vertexCount / 4);
 
-        // Entity draws always have the lightmap on unit 2; use them as a
-        // second chance to learn its GL name.
-        TerrainMirror.noteLightmapCandidate(RenderSystem.getShaderTexture(2));
         float[] color = RenderSystem.getShaderColor();
         // The GL blend toggle at this instant is the render type's word on
         // translucency: entity shadows and ghostly mobs draw with it on.

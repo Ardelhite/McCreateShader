@@ -39,12 +39,37 @@ public final class MetalPresenter {
 
     private static final int FAILURE_LIMIT = 10;
 
+    /** GL clip -> Metal clip: z compresses to [0,1]; y stays up, no flip. */
+    private static final org.joml.Matrix4f METAL_CLIP_FIX = new org.joml.Matrix4f(
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 0.5f, 0f,
+            0f, 0f, 0.5f, 1f);
+
     private boolean initialized;
     private boolean broken;
     private long metalLayer;
     private long skyPipeline;
     private long vertexBuffer;
     private long vertexContents;
+    private long depthTexture;
+    private int depthWidth;
+    private int depthHeight;
+    private long sodiumOpaquePipeline;
+    private long sodiumTranslucentPipeline;
+    private long depthWriteState;
+    private long depthNoWriteState;
+    private long atlasTexture;
+    private int atlasWidth;
+    private int atlasHeight;
+    private java.nio.ByteBuffer atlasScratch;
+    private long lightmapTexture;
+    private int lightmapWidth;
+    private int lightmapHeight;
+    private java.nio.ByteBuffer lightmapScratch;
+    private java.nio.ByteBuffer constants;
+    private long frames;
+    private long terrainBatchesLastFrame;
     private final float[] gridFloats = new float[SkyGrid.FLOAT_COUNT];
     private int layerWidth;
     private int layerHeight;
@@ -96,6 +121,8 @@ public final class MetalPresenter {
         report.put("broken", broken);
         report.put("presentedFrames", presented);
         report.put("skippedFrames", skipped);
+        report.put("terrainBatchesLastFrame", terrainBatchesLastFrame);
+        report.put("sodiumTerrain", SodiumTerrainMirror.report());
         report.put("surfaceSize", initialized
                 ? Math.round(layerWidth * layerScale) + "x"
                         + Math.round(layerHeight * layerScale)
@@ -106,6 +133,32 @@ public final class MetalPresenter {
 
     /** Release native objects. Render thread only. */
     public void close() {
+        for (long handle : new long[]{depthTexture, sodiumOpaquePipeline,
+                sodiumTranslucentPipeline, depthWriteState, depthNoWriteState,
+                atlasTexture, lightmapTexture}) {
+            if (handle != 0) {
+                MetalBridge.release(handle);
+            }
+        }
+        depthTexture = 0;
+        sodiumOpaquePipeline = 0;
+        sodiumTranslucentPipeline = 0;
+        depthWriteState = 0;
+        depthNoWriteState = 0;
+        atlasTexture = 0;
+        lightmapTexture = 0;
+        if (constants != null) {
+            MemoryUtil.memFree(constants);
+            constants = null;
+        }
+        if (atlasScratch != null) {
+            MemoryUtil.memFree(atlasScratch);
+            atlasScratch = null;
+        }
+        if (lightmapScratch != null) {
+            MemoryUtil.memFree(lightmapScratch);
+            lightmapScratch = null;
+        }
         if (vertexBuffer != 0) {
             MetalBridge.release(vertexBuffer);
             vertexBuffer = 0;
@@ -181,12 +234,192 @@ public final class MetalPresenter {
         }
         lastPresentNanos = now;
 
+        frames++;
+        ensureDepthTexture(Math.round(width * scale), Math.round(height * scale));
+        refreshTextures();
         writeSkyVertices(width, height);
-        if (!MetalBridge.encodeSkyFrame(metalLayer, skyPipeline, vertexBuffer,
-                SkyGrid.VERTEX_COUNT)) {
+
+        long context = MetalBridge.beginFrame(metalLayer, depthTexture);
+        if (context == 0) {
             return "";
         }
+        MetalBridge.encodeSkyPass(context, skyPipeline, depthWriteState,
+                vertexBuffer, SkyGrid.VERTEX_COUNT);
+        encodeSodiumTerrain(context);
+        MetalBridge.endFrame(context);
         return null;
+    }
+
+    /** Replay the mirrored Sodium batches: opaque first, translucent after. */
+    private void encodeSodiumTerrain(long context) {
+        terrainBatchesLastFrame = 0;
+        if (atlasTexture == 0 || lightmapTexture == 0
+                || !SodiumTerrainMirror.isMetalMode()) {
+            return;
+        }
+        java.util.List<SodiumTerrainMirror.RegionBatch> batches =
+                SodiumTerrainMirror.batches();
+        long quadIndices = SodiumTerrainMirror.metalQuadIndexBuffer();
+        if (batches.isEmpty()) {
+            return;
+        }
+        org.joml.Matrix4f mvp = new org.joml.Matrix4f();
+        for (int phase = 0; phase < 2; phase++) {
+            boolean translucent = phase == 1;
+            long pipeline = translucent ? sodiumTranslucentPipeline
+                    : sodiumOpaquePipeline;
+            long depthState = translucent ? depthNoWriteState : depthWriteState;
+            for (SodiumTerrainMirror.RegionBatch batch : batches) {
+                if (batch.translucent() != translucent) {
+                    continue;
+                }
+                long[] arena = SodiumTerrainMirror.metalArena(batch.bufferHandle());
+                if (arena == null) {
+                    continue;
+                }
+                long indexBuffer = translucent
+                        ? indexArenaBuffer(batch.indexBufferHandle())
+                        : quadIndices;
+                if (indexBuffer == 0) {
+                    continue;
+                }
+                mvp.set(METAL_CLIP_FIX).mul(batch.projection()).mul(batch.modelView());
+                mvp.get(0, constants);
+                constants.putFloat(64, batch.offsetX())
+                        .putFloat(68, batch.offsetY())
+                        .putFloat(72, batch.offsetZ())
+                        .putFloat(76, 0f)
+                        .putFloat(80, batch.fogColor()[0])
+                        .putFloat(84, batch.fogColor()[1])
+                        .putFloat(88, batch.fogColor()[2])
+                        .putFloat(92, batch.fogColor()[3])
+                        .putFloat(96, batch.fogStart())
+                        .putFloat(100, batch.fogEnd())
+                        .putFloat(104, batch.fogShape())
+                        .putFloat(108, 0f);
+                MetalBridge.encodeSodiumBatch(context, pipeline, depthState,
+                        arena[0], indexBuffer, atlasTexture, lightmapTexture,
+                        MemoryUtil.memAddress(constants), 112,
+                        batch.indexCounts(), batch.firstIndices(),
+                        batch.baseVertices());
+                terrainBatchesLastFrame++;
+            }
+        }
+    }
+
+    private long indexArenaBuffer(int handle) {
+        long[] arena = SodiumTerrainMirror.metalArena(handle);
+        return arena == null ? 0 : arena[0];
+    }
+
+    /** The depth texture follows the drawable's pixel size. */
+    private void ensureDepthTexture(int pixelWidth, int pixelHeight) {
+        if (depthTexture != 0 && pixelWidth == depthWidth
+                && pixelHeight == depthHeight) {
+            return;
+        }
+        if (depthTexture != 0) {
+            // Command buffers retain the textures they reference, so the old
+            // one may be released as soon as it is no longer encoded.
+            MetalBridge.release(depthTexture);
+        }
+        depthTexture = MetalBridge.createDepthTexture(pixelWidth, pixelHeight);
+        depthWidth = pixelWidth;
+        depthHeight = pixelHeight;
+    }
+
+    /**
+     * The block atlas (every 4th frame -- sprite animations) and the lightmap
+     * (every frame -- time of day) come across from the shadow GL context by
+     * readback, exactly as the Vulkan mirrors do.
+     */
+    private void refreshTextures() {
+        int atlasGlId = 0;
+        try {
+            atlasGlId = Minecraft.getInstance().getTextureManager()
+                    .getTexture(net.minecraft.client.renderer.texture.TextureAtlas
+                            .LOCATION_BLOCKS).getId();
+        } catch (Throwable ignored) {
+            // Not stitched yet; try again next frame.
+        }
+        if (atlasGlId != 0 && (atlasTexture == 0 || frames % 4 == 0)) {
+            int[] size = new int[2];
+            java.nio.ByteBuffer pixels = readGlTexture(atlasGlId, size,
+                    atlasScratch, atlasWidth, atlasHeight);
+            if (pixels != null) {
+                atlasScratch = pixels;
+                if (atlasTexture == 0 || size[0] != atlasWidth
+                        || size[1] != atlasHeight) {
+                    if (atlasTexture != 0) {
+                        MetalBridge.release(atlasTexture);
+                    }
+                    atlasTexture = MetalBridge.createRgbaTexture(size[0], size[1]);
+                    atlasWidth = size[0];
+                    atlasHeight = size[1];
+                }
+                MetalBridge.textureUpload(atlasTexture, size[0], size[1],
+                        MemoryUtil.memAddress(pixels));
+            }
+        }
+
+        int lightmapGlId = TerrainMirror.lightmapGlIdRaw();
+        if (lightmapGlId != 0) {
+            int[] size = new int[2];
+            java.nio.ByteBuffer pixels = readGlTexture(lightmapGlId, size,
+                    lightmapScratch, lightmapWidth, lightmapHeight);
+            if (pixels != null) {
+                lightmapScratch = pixels;
+                if (lightmapTexture == 0 || size[0] != lightmapWidth
+                        || size[1] != lightmapHeight) {
+                    if (lightmapTexture != 0) {
+                        MetalBridge.release(lightmapTexture);
+                    }
+                    lightmapTexture = MetalBridge.createRgbaTexture(size[0], size[1]);
+                    lightmapWidth = size[0];
+                    lightmapHeight = size[1];
+                }
+                MetalBridge.textureUpload(lightmapTexture, size[0], size[1],
+                        MemoryUtil.memAddress(pixels));
+            }
+        }
+    }
+
+    /** Read a GL texture's level 0 as RGBA. Returns the (reusable) scratch. */
+    private static java.nio.ByteBuffer readGlTexture(int glId, int[] sizeOut,
+                                                     java.nio.ByteBuffer scratch,
+                                                     int lastWidth, int lastHeight) {
+        int previous = org.lwjgl.opengl.GL11.glGetInteger(
+                org.lwjgl.opengl.GL11.GL_TEXTURE_BINDING_2D);
+        try {
+            org.lwjgl.opengl.GL11.glBindTexture(
+                    org.lwjgl.opengl.GL11.GL_TEXTURE_2D, glId);
+            int width = org.lwjgl.opengl.GL11.glGetTexLevelParameteri(
+                    org.lwjgl.opengl.GL11.GL_TEXTURE_2D, 0,
+                    org.lwjgl.opengl.GL11.GL_TEXTURE_WIDTH);
+            int height = org.lwjgl.opengl.GL11.glGetTexLevelParameteri(
+                    org.lwjgl.opengl.GL11.GL_TEXTURE_2D, 0,
+                    org.lwjgl.opengl.GL11.GL_TEXTURE_HEIGHT);
+            if (width <= 0 || height <= 0) {
+                return null;
+            }
+            sizeOut[0] = width;
+            sizeOut[1] = height;
+            java.nio.ByteBuffer pixels = scratch;
+            if (pixels == null || width != lastWidth || height != lastHeight) {
+                if (pixels != null) {
+                    MemoryUtil.memFree(pixels);
+                }
+                pixels = MemoryUtil.memAlloc(width * height * 4);
+            }
+            org.lwjgl.opengl.GL11.glGetTexImage(
+                    org.lwjgl.opengl.GL11.GL_TEXTURE_2D, 0,
+                    org.lwjgl.opengl.GL11.GL_RGBA,
+                    org.lwjgl.opengl.GL11.GL_UNSIGNED_BYTE, pixels);
+            return pixels;
+        } finally {
+            org.lwjgl.opengl.GL11.glBindTexture(
+                    org.lwjgl.opengl.GL11.GL_TEXTURE_2D, previous);
+        }
     }
 
     private void writeSkyVertices(int width, int height) {
@@ -275,6 +508,14 @@ public final class MetalPresenter {
             return "The Metal vertex buffer could not be created.";
         }
         vertexContents = MetalBridge.bufferContents(vertexBuffer);
+        sodiumOpaquePipeline = MetalBridge.createSodiumPipeline(false);
+        sodiumTranslucentPipeline = MetalBridge.createSodiumPipeline(true);
+        if (sodiumOpaquePipeline == 0 || sodiumTranslucentPipeline == 0) {
+            return "The Metal chunk pipelines did not compile; see the log.";
+        }
+        depthWriteState = MetalBridge.createDepthState(true);
+        depthNoWriteState = MetalBridge.createDepthState(false);
+        constants = MemoryUtil.memAlloc(112);
 
         layerWidth = width;
         layerHeight = height;
