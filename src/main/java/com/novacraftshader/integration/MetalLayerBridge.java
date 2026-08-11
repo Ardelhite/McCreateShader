@@ -3,12 +3,15 @@ package com.novacraftshader.integration;
 import com.novacraftshader.core.CommandPool;
 import com.novacraftshader.core.DeviceMemory;
 import com.novacraftshader.core.GpuBuffer;
+import com.novacraftshader.core.GpuImage;
+import com.novacraftshader.core.GraphicsPipeline;
 import com.novacraftshader.core.LogicalDevice;
 import com.novacraftshader.core.RenderTarget;
 import com.novacraftshader.core.Swapchain;
 import com.novacraftshader.core.VulkanContext;
 import com.novacraftshader.core.VulkanResult;
 import com.novacraftshader.graphics.SceneRenderer;
+import com.novacraftshader.graphics.TestScene;
 import com.novacraftshader.platform.MacObjC;
 import net.minecraft.client.Minecraft;
 import net.neoforged.bus.api.IEventBus;
@@ -20,7 +23,7 @@ import org.lwjgl.system.Platform;
 import org.lwjgl.vulkan.EXTMetalSurface;
 import org.lwjgl.vulkan.KHRSurface;
 import org.lwjgl.vulkan.VK10;
-import org.lwjgl.vulkan.VkBufferImageCopy;
+import org.lwjgl.vulkan.VkImageBlit;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkMetalSurfaceCreateInfoEXT;
 import org.slf4j.Logger;
@@ -41,6 +44,14 @@ import java.util.Map;
  * {@code CAMetalLayer} as a sublayer of the game window's content view and
  * lets MoltenVK present straight into it. The pixels never cross host memory
  * and never touch OpenGL.
+ *
+ * <p>The overlay is rendered live: every presented frame runs the test-scene
+ * pipeline into a persistent offscreen target -- the green quad spinning so
+ * motion is visible -- and blits the result into the swapchain image on the
+ * GPU. The blit also converts RGBA to whatever the surface prefers and scales
+ * to the drawable, so no CPU swizzle or staging survives from the static
+ * first version. This is the smallest true render loop: per-frame vertex
+ * upload, draw, blit, present, all pipelined without a single host wait.
  *
  * <p>Why a sublayer can coexist with the game: since Mojave, AppKit backs
  * every view with a Core Animation layer, and Minecraft's GL output already
@@ -74,7 +85,22 @@ public final class MetalLayerBridge {
     private Swapchain swapchain;
     private DeviceMemory allocator;
     private CommandPool commands;
-    private GpuBuffer pixels;
+    private RenderTarget target;
+    private GraphicsPipeline pipeline;
+
+    /**
+     * One vertex buffer per swapchain image, indexed by the acquired image.
+     *
+     * <p>The CPU rewrites the vertices every frame while earlier frames may
+     * still be reading theirs on the GPU. Slotting by image index makes the
+     * reuse safe with no wait: image i can only be re-acquired after its
+     * previous present was consumed, which is after the submission that read
+     * slot i completed -- the same ordering the per-image render-finished
+     * semaphores already rely on.
+     */
+    private GpuBuffer[] vertexSlots;
+    private ByteBuffer vertexScratch;
+    private long startedNanos;
     private int imageWidth;
     private int imageHeight;
 
@@ -167,9 +193,25 @@ public final class MetalLayerBridge {
             inFlight.pollFirst().close();
         }
 
-        if (pixels != null) {
-            pixels.close();
-            pixels = null;
+        if (vertexSlots != null) {
+            for (GpuBuffer slot : vertexSlots) {
+                if (slot != null) {
+                    slot.close();
+                }
+            }
+            vertexSlots = null;
+        }
+        if (vertexScratch != null) {
+            MemoryUtil.memFree(vertexScratch);
+            vertexScratch = null;
+        }
+        if (pipeline != null) {
+            pipeline.close();
+            pipeline = null;
+        }
+        if (target != null) {
+            target.close();
+            target = null;
         }
         if (commands != null) {
             commands.close();
@@ -295,7 +337,46 @@ public final class MetalLayerBridge {
             return "image acquisition failed and recreation did not help";
         }
 
+        String vertexFailure = writeAnimatedVertices(imageIndex);
+        if (vertexFailure != null) {
+            return vertexFailure;
+        }
+        GpuBuffer sceneVertices = vertexSlots[imageIndex];
+
         CommandPool.Submission submission = commands.submitAsync(commandBuffer -> {
+            // The previous frame may still be in flight, and it reads this
+            // colour image (the blit) and uses this depth image (the tests).
+            // Fence both against this frame's clears -- write-after-read needs
+            // only the execution ordering. Doing the colour transition here,
+            // with real source stages, also replaces the TOP_OF_PIPE one that
+            // dynamic rendering would otherwise record inside begin().
+            target.color().transition(commandBuffer,
+                    VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                    VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+            VK10.vkCmdPipelineBarrier(commandBuffer,
+                    VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                            | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                    VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                            | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                    0, null, null, null);
+
+            target.begin(commandBuffer);
+            pipeline.draw(commandBuffer, sceneVertices, TestScene.vertexCount());
+            target.end(commandBuffer);
+
+            // A render pass already leaves the colour image in TRANSFER_SRC as
+            // its final layout, making this bookkeeping only; with dynamic
+            // rendering the barrier is recorded here.
+            target.color().transition(commandBuffer,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK10.VK_ACCESS_TRANSFER_READ_BIT);
+
             transition(commandBuffer, swapchain.image(imageIndex),
                     VK10.VK_IMAGE_LAYOUT_UNDEFINED,
                     VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -303,21 +384,11 @@ public final class MetalLayerBridge {
                     VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
 
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
-                region.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
-                region.get(0).imageSubresource()
-                        .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
-                region.get(0).imageOffset().set(0, 0, 0);
-                region.get(0).imageExtent().set(
-                        Math.min(imageWidth, swapchain.width()),
-                        Math.min(imageHeight, swapchain.height()), 1);
-
-                VK10.vkCmdCopyBufferToImage(commandBuffer, pixels.handle(),
-                        swapchain.image(imageIndex),
-                        VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
-            }
+            // The blit is what removes the last CPU touch: it scales the scene
+            // to the drawable and converts RGBA to the surface's channel order
+            // on the GPU, which the static version did by swizzling bytes in
+            // host memory.
+            blitToSwapchain(commandBuffer, imageIndex);
 
             transition(commandBuffer, swapchain.image(imageIndex),
                     VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -425,47 +496,114 @@ public final class MetalLayerBridge {
             return "Command pool creation failed.";
         }
 
-        SceneRenderer.Image image = SceneRenderer.render(context,
-                RenderTarget.chooseMode(context.selectedDevice()), imageWidth, imageHeight);
-        if (image == null) {
-            return "The Vulkan test scene did not render; see the log.";
+        int depthFormat = GpuImage.chooseDepthFormat(context.selectedHandle());
+        if (depthFormat == VK10.VK_FORMAT_UNDEFINED) {
+            return "No usable depth format for the overlay target.";
+        }
+        if (!GpuImage.supportsColorAttachmentAndTransfer(
+                context.selectedHandle(), VK10.VK_FORMAT_R8G8B8A8_UNORM)) {
+            return "R8G8B8A8_UNORM cannot be rendered to and copied from here.";
+        }
+        target = RenderTarget.create(device, allocator, imageWidth, imageHeight,
+                VK10.VK_FORMAT_R8G8B8A8_UNORM, depthFormat,
+                RenderTarget.chooseMode(context.selectedDevice()), TestScene.CLEAR_COLOR);
+        if (target == null) {
+            return "Overlay render target creation failed.";
         }
 
-        pixels = stagePixels(device, image, swapchain.format());
-        if (pixels == null) {
-            return "Could not stage the scene pixels.";
+        long vertexModule = SceneRenderer.compileVertexShader(context, device);
+        long fragmentModule = SceneRenderer.compileFragmentShader(context, device);
+        if (vertexModule == VK10.VK_NULL_HANDLE
+                || fragmentModule == VK10.VK_NULL_HANDLE) {
+            // The pipeline owns both modules once created; before that, a
+            // half-compiled pair is this method's to destroy.
+            if (vertexModule != VK10.VK_NULL_HANDLE) {
+                VK10.vkDestroyShaderModule(device.device(), vertexModule, null);
+            }
+            if (fragmentModule != VK10.VK_NULL_HANDLE) {
+                VK10.vkDestroyShaderModule(device.device(), fragmentModule, null);
+            }
+            return "The overlay shaders did not compile; see the log.";
         }
+        pipeline = GraphicsPipeline.create(device, target,
+                vertexModule, fragmentModule, context.pipelineCacheHandle());
+        if (pipeline == null) {
+            return "Overlay pipeline creation failed.";
+        }
+
+        int vertexBytes = TestScene.vertices().length * Float.BYTES;
+        vertexSlots = new GpuBuffer[swapchain.imageCount()];
+        for (int i = 0; i < vertexSlots.length; i++) {
+            vertexSlots[i] = GpuBuffer.create(device, allocator, vertexBytes,
+                    VK10.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, DeviceMemory.Use.HOST_UPLOAD);
+            if (vertexSlots[i] == null) {
+                return "Overlay vertex buffer creation failed.";
+            }
+        }
+        vertexScratch = MemoryUtil.memAlloc(vertexBytes);
+        startedNanos = System.nanoTime();
         return null;
     }
 
-    private GpuBuffer stagePixels(LogicalDevice device, SceneRenderer.Image image, int format) {
-        byte[] rgba = image.rgba();
-        boolean bgra = format == VK10.VK_FORMAT_B8G8R8A8_UNORM
-                || format == VK10.VK_FORMAT_B8G8R8A8_SRGB;
-        if (bgra) {
-            for (int i = 0; i < rgba.length; i += 4) {
-                byte red = rgba[i];
-                rgba[i] = rgba[i + 2];
-                rgba[i + 2] = red;
-            }
-        }
+    // ---- per-frame scene ----
 
-        GpuBuffer buffer = GpuBuffer.create(device, allocator, rgba.length,
-                VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, DeviceMemory.Use.HOST_UPLOAD);
-        if (buffer == null) {
-            return null;
+    /** Angular speed of the green quad. A quarter turn per second. */
+    private static final double SPIN_RADIANS_PER_SECOND = Math.PI / 2;
+
+    private String writeAnimatedVertices(int imageIndex) {
+        float phase = (float) ((System.nanoTime() - startedNanos)
+                * 1e-9 * SPIN_RADIANS_PER_SECOND);
+        vertexScratch.clear();
+        vertexScratch.asFloatBuffer().put(animatedVertices(phase));
+        String failure = vertexSlots[imageIndex].write(vertexScratch);
+        return failure == null ? null : "vertex upload failed: " + failure;
+    }
+
+    /**
+     * The test scene with its green band spun by {@code phase} radians.
+     *
+     * <p>Colours and depths are untouched, so the depth test stays visible in
+     * motion: the band passes over the red and blue halves, never under.
+     */
+    private float[] animatedVertices(float phase) {
+        float[] vertices = TestScene.vertices();
+        // The green quad is the middle six vertices; see TestScene.vertices().
+        float aspect = imageWidth / (float) imageHeight;
+        float centerX = 0.1f;
+        float sin = (float) Math.sin(phase);
+        float cos = (float) Math.cos(phase);
+        for (int i = 6; i < 12; i++) {
+            int offset = i * 6;
+            // Rotate in screen-proportional space, or the clip-space stretch
+            // of a wide overlay would shear the band instead of turning it.
+            float x = (vertices[offset] - centerX) * aspect;
+            float y = vertices[offset + 1];
+            vertices[offset] = (x * cos - y * sin) / aspect + centerX;
+            vertices[offset + 1] = x * sin + y * cos;
         }
-        ByteBuffer staging = MemoryUtil.memAlloc(rgba.length);
-        try {
-            staging.put(rgba).flip();
-            if (buffer.write(staging) != null) {
-                buffer.close();
-                return null;
-            }
-        } finally {
-            MemoryUtil.memFree(staging);
+        return vertices;
+    }
+
+    private void blitToSwapchain(org.lwjgl.vulkan.VkCommandBuffer commandBuffer,
+                                 int imageIndex) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageBlit.Buffer region = VkImageBlit.calloc(1, stack);
+            region.get(0).srcSubresource()
+                    .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            region.get(0).srcOffsets(0).set(0, 0, 0);
+            region.get(0).srcOffsets(1).set(target.width(), target.height(), 1);
+            region.get(0).dstSubresource()
+                    .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            region.get(0).dstOffsets(0).set(0, 0, 0);
+            region.get(0).dstOffsets(1).set(swapchain.width(), swapchain.height(), 1);
+
+            VK10.vkCmdBlitImage(commandBuffer,
+                    target.color().handle(), VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    swapchain.image(imageIndex), VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    region, VK10.VK_FILTER_LINEAR);
         }
-        return buffer;
     }
 
     private static void transition(org.lwjgl.vulkan.VkCommandBuffer commandBuffer, long image,

@@ -240,6 +240,36 @@ public final class SceneRenderer {
         }
     }
 
+    /**
+     * Compile this scene's vertex shader into a module the caller owns.
+     *
+     * <p>For callers that keep a pipeline alive across frames instead of the
+     * one-shot render above. {@link com.novacraftshader.core.GraphicsPipeline}
+     * takes ownership of the module on creation either way.
+     *
+     * @return the module, or VK_NULL_HANDLE on failure; the reason is logged
+     */
+    public static long compileVertexShader(VulkanContext context, LogicalDevice device) {
+        ShaderCompiler compiler = context.shaderCompiler();
+        if (compiler == null) {
+            LOGGER.error("The shader compiler is unavailable");
+            return VK10.VK_NULL_HANDLE;
+        }
+        return compileModule(compiler, device, VERTEX_SHADER,
+                Shaderc.shaderc_vertex_shader, "scene.vert");
+    }
+
+    /** The fragment-shader counterpart of {@link #compileVertexShader}. */
+    public static long compileFragmentShader(VulkanContext context, LogicalDevice device) {
+        ShaderCompiler compiler = context.shaderCompiler();
+        if (compiler == null) {
+            LOGGER.error("The shader compiler is unavailable");
+            return VK10.VK_NULL_HANDLE;
+        }
+        return compileModule(compiler, device, FRAGMENT_SHADER,
+                Shaderc.shaderc_fragment_shader, "scene.frag");
+    }
+
     // ---- helpers ----
 
     private static long compileModule(ShaderCompiler compiler, LogicalDevice device,
