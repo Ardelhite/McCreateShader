@@ -78,7 +78,11 @@ public final class EntityPipeline implements AutoCloseable {
         /** POSITION_COLOR: flat GUI fills. No texture, screen space. */
         GUI_COLOR,
         /** POSITION_TEX: GUI blits (hotbar, icons). Tint is the only colour. */
-        GUI_BLIT
+        GUI_BLIT,
+        /** GUI_BLIT drawn with GL's multiplicative blend: the vignette. */
+        GUI_BLIT_MULTIPLY,
+        /** GUI_BLIT drawn with GL's inverting blend: the crosshair. */
+        GUI_BLIT_INVERT
     }
 
     /** mat4 MVP + vec4 tint, column-major then rgba. */
@@ -251,7 +255,7 @@ public final class EntityPipeline implements AutoCloseable {
         String vertexSource = switch (kind) {
             case GUI_COLOR -> VERTEX_SHADER_PLAIN;
             case GUI_TEX -> VERTEX_SHADER_NOLIGHT;
-            case GUI_BLIT -> VERTEX_SHADER_BLIT;
+            case GUI_BLIT, GUI_BLIT_MULTIPLY, GUI_BLIT_INVERT -> VERTEX_SHADER_BLIT;
             default -> VERTEX_SHADER;
         };
         String fragmentSource = kind == Kind.GUI_COLOR
@@ -521,7 +525,8 @@ public final class EntityPipeline implements AutoCloseable {
         // depth before the GUI, and inside the shared pass draw order is the
         // stacking rule.
         boolean screenSpace = kind == Kind.TEXT || kind == Kind.GUI_TEX
-                || kind == Kind.GUI_COLOR || kind == Kind.GUI_BLIT;
+                || kind == Kind.GUI_COLOR || kind == Kind.GUI_BLIT
+                || kind == Kind.GUI_BLIT_MULTIPLY || kind == Kind.GUI_BLIT_INVERT;
         VkPipelineShaderStageCreateInfo.Buffer stages =
                 VkPipelineShaderStageCreateInfo.calloc(2, stack);
         stages.get(0)
@@ -545,7 +550,8 @@ public final class EntityPipeline implements AutoCloseable {
             case TEXT -> { stride = 28; colorOffset = 12; uvOffset = 16; lightOffset = 24; }
             case GUI_TEX -> { stride = 24; uvOffset = 12; colorOffset = 20; }
             case GUI_COLOR -> { stride = 16; colorOffset = 12; }
-            case GUI_BLIT -> { stride = 20; uvOffset = 12; }
+            case GUI_BLIT, GUI_BLIT_MULTIPLY, GUI_BLIT_INVERT ->
+                    { stride = 20; uvOffset = 12; }
             default -> { stride = VERTEX_STRIDE; colorOffset = 12; uvOffset = 16; lightOffset = 28; }
         }
         VkVertexInputBindingDescription.Buffer binding =
@@ -628,13 +634,31 @@ public final class EntityPipeline implements AutoCloseable {
                         | VK10.VK_COLOR_COMPONENT_B_BIT
                         | VK10.VK_COLOR_COMPONENT_A_BIT);
         if (blended) {
-            blendAttachment.get(0)
-                    .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
-                    .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
-                    .colorBlendOp(VK10.VK_BLEND_OP_ADD)
-                    .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
-                    .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
-                    .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
+            switch (kind) {
+                // GL's vignette blend: dst * (1 - src).
+                case GUI_BLIT_MULTIPLY -> blendAttachment.get(0)
+                        .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_ZERO)
+                        .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR)
+                        .colorBlendOp(VK10.VK_BLEND_OP_ADD)
+                        .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ZERO)
+                        .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
+                        .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
+                // GL's crosshair blend: invert against the destination.
+                case GUI_BLIT_INVERT -> blendAttachment.get(0)
+                        .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR)
+                        .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR)
+                        .colorBlendOp(VK10.VK_BLEND_OP_ADD)
+                        .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
+                        .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ZERO)
+                        .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
+                default -> blendAttachment.get(0)
+                        .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
+                        .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                        .colorBlendOp(VK10.VK_BLEND_OP_ADD)
+                        .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
+                        .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                        .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
+            }
         }
         VkPipelineColorBlendStateCreateInfo colorBlend =
                 VkPipelineColorBlendStateCreateInfo.calloc(stack)

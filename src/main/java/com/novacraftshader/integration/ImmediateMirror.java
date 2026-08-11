@@ -192,15 +192,25 @@ public final class ImmediateMirror {
         // translucency: entity shadows and ghostly mobs draw with it on.
         boolean blendOn = GL11.glIsEnabled(GL11.GL_BLEND);
         if (blendOn) {
-            // Only the standard alpha equation is replicated. The vignette and
-            // crosshair use multiplicative/inverting functions; drawing those
-            // with alpha blending paints the screen black, so they are skipped
-            // until dedicated pipeline variants exist.
             int srcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
             int dstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
-            if (srcRgb != GL11.GL_SRC_ALPHA || dstRgb != GL11.GL_ONE_MINUS_SRC_ALPHA) {
-                skippedMeshes++;
-                return;
+            boolean standard = srcRgb == GL11.GL_SRC_ALPHA
+                    && dstRgb == GL11.GL_ONE_MINUS_SRC_ALPHA;
+            if (!standard) {
+                // Two non-standard equations have dedicated pipelines, and
+                // only for the blit format that uses them.
+                if (kind == EntityPipeline.Kind.GUI_BLIT
+                        && srcRgb == GL11.GL_ZERO
+                        && dstRgb == GL11.GL_ONE_MINUS_SRC_COLOR) {
+                    kind = EntityPipeline.Kind.GUI_BLIT_MULTIPLY;
+                } else if (kind == EntityPipeline.Kind.GUI_BLIT
+                        && srcRgb == GL11.GL_ONE_MINUS_DST_COLOR
+                        && dstRgb == GL11.GL_ONE_MINUS_SRC_COLOR) {
+                    kind = EntityPipeline.Kind.GUI_BLIT_INVERT;
+                } else {
+                    skippedMeshes++;
+                    return;
+                }
             }
         }
         if (kind == EntityPipeline.Kind.ENTITY && blendOn) {
