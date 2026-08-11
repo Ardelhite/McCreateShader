@@ -229,14 +229,16 @@ public final class TerrainPipeline implements AutoCloseable {
             long descriptorSet = handle.get(0);
 
             // Nearest, no mips: how the game samples the atlas at level zero.
+            // REPEAT to match GL's default wrap; terrain UVs stay inside their
+            // sprites either way.
             VkSamplerCreateInfo samplerInfo = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
                     .magFilter(VK10.VK_FILTER_NEAREST)
                     .minFilter(VK10.VK_FILTER_NEAREST)
                     .mipmapMode(VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
-                    .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-                    .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-                    .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+                    .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT);
             result = VK10.vkCreateSampler(device.device(), samplerInfo, null, handle);
             if (result != VK10.VK_SUCCESS) {
                 LOGGER.error("vkCreateSampler failed: {}", VulkanResult.describe(result));

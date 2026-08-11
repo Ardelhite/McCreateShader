@@ -203,14 +203,18 @@ public final class EntityPipeline implements AutoCloseable {
             }
             long descriptorPool = handle.get(0);
 
+            // REPEAT, because that is GL's default wrap and vanilla depends on
+            // it: rain (and other scrolling effects) tile their texture by
+            // sampling far past v=1. Clamping smeared the texture's edge row
+            // into unbroken curtain lines.
             VkSamplerCreateInfo samplerInfo = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
                     .magFilter(VK10.VK_FILTER_NEAREST)
                     .minFilter(VK10.VK_FILTER_NEAREST)
                     .mipmapMode(VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
-                    .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-                    .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-                    .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+                    .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT);
             result = VK10.vkCreateSampler(device.device(), samplerInfo, null, handle);
             if (result != VK10.VK_SUCCESS) {
                 LOGGER.error("vkCreateSampler failed: {}", VulkanResult.describe(result));
