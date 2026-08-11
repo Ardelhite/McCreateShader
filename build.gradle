@@ -13,6 +13,32 @@ base {
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
+// Stamped into every test manifest, so an artifact says which source produced
+// it. A tree that is not a git checkout still builds; the manifest just says
+// "unknown".
+ext.gitCommit = {
+    try {
+        def process = new ProcessBuilder('git', 'rev-parse', '--short=12', 'HEAD')
+                .directory(projectDir)
+                .redirectErrorStream(true)
+                .start()
+        def output = process.inputStream.text.trim()
+        return process.waitFor() == 0 && !output.isEmpty() ? output : 'unknown'
+    } catch (Exception ignored) {
+        return 'unknown'
+    }
+}()
+
+// A second source set for the sample mod.
+//
+// Its compile classpath is deliberately the API jar and NeoForge, and nothing
+// else. That is the point: if the sample reaches into an internal class it
+// fails to compile, so "depends only on the public API" is checked by the build
+// rather than asserted in a comment.
+sourceSets {
+    sample
+}
+
 neoForge {
     version = neo_version
 
@@ -22,24 +48,14 @@ neoForge {
     }
 
     runs {
+        // Client-only mod, so no server / gameTestServer / data run is configured.
         client {
             client()
-            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
-        }
-        server {
-            server()
-            programArgument '--nogui'
-            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
-        }
-        gameTestServer {
-            type = "gameTestServer"
-            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
-        }
-        data {
-            data()
-            programArguments.addAll '--mod', mod_id, '--all',
-                    '--output', file('src/generated/resources/').getAbsolutePath(),
-                    '--existing', file('src/main/resources/').getAbsolutePath()
+            // Validation Layers and the localhost TestController are dev-only.
+            // Production artifacts never see these properties set.
+            systemProperty 'novacraftshader.dev', 'true'
+            systemProperty 'novacraftshader.vulkan.validation', 'true'
+            systemProperty 'novacraftshader.gitCommit', gitCommit
         }
     }
 
@@ -47,32 +63,156 @@ neoForge {
         "${mod_id}" {
             sourceSet sourceSets.main
         }
-    }
-}
-
-sourceSets.main.resources { srcDir 'src/generated/resources' }
-
-repositories {
-    // No extra repos needed - NeoForge handles its own
-}
-
-dependencies {
-    // SQLite JDBC for LOD database storage
-    jarJar(implementation('org.xerial:sqlite-jdbc:3.42.0.0')) {
-        version {
-            strictly '[3.42.0.0,)'
+        // The sample loads as a separate mod in the dev run, which is the only
+        // way to show it works the way a third-party mod would.
+        "${sample_mod_id}" {
+            sourceSet sourceSets.sample
         }
     }
 
-    // LWJGL Vulkan bindings (header-only, links to system Vulkan loader)
-    implementation 'org.lwjgl:lwjgl-vulkan:3.3.3'
+    // Minecraft and NeoForge for the sample, because it is a mod. Its access to
+    // this project is still only the API jar, added separately below.
+    addModdingDependenciesTo sourceSets.sample
+}
 
-    // LWJGL Shaderc for GLSL → SPIR-V runtime compilation
+
+repositories {
+    // NeoForge supplies Minecraft's own dependencies. Maven Central is needed
+    // for the headless distribution below, which is built without NeoForge.
+    mavenCentral()
+}
+
+// Minecraft ships LWJGL but not its Vulkan or Shaderc modules, so this mod has
+// to supply them.
+//
+// ModDevGradle builds the run classpath from `additionalRuntimeClasspath`, not
+// from `implementation`. Declaring these only as `implementation` puts them on
+// the compile classpath and leaves them off the running game, which fails at
+// the first Vulkan class touch. That is exactly how the previous Forge Vulkan
+// backend came to compile cleanly while never once executing - see INVENTORY.md.
+ext.lwjglVulkanModules = [
+        'org.lwjgl:lwjgl-vulkan:3.3.3',
+        // macOS has no system Vulkan loader. These natives artifacts carry
+        // libMoltenVK.dylib itself, and VK.create() loads it as a bundled
+        // library, so Vulkan works on a Mac that has never seen the LunarG SDK.
+        // Windows and Linux need no natives: the bindings there are header-only
+        // and resolve against the driver's loader.
+        'org.lwjgl:lwjgl-vulkan:3.3.3:natives-macos',
+        'org.lwjgl:lwjgl-vulkan:3.3.3:natives-macos-arm64',
+
+        // Shaderc, for GLSL to SPIR-V compilation.
+        'org.lwjgl:lwjgl-shaderc:3.3.3',
+        'org.lwjgl:lwjgl-shaderc:3.3.3:natives-linux',
+        'org.lwjgl:lwjgl-shaderc:3.3.3:natives-macos',
+        'org.lwjgl:lwjgl-shaderc:3.3.3:natives-macos-arm64',
+        'org.lwjgl:lwjgl-shaderc:3.3.3:natives-windows',
+]
+
+// Everything the Vulkan layer needs to run outside Minecraft.
+//
+// The point of this is to reach Vulkan Validation Layers. They are hosted by
+// the Vulkan loader, and macOS has no loader - MoltenVK is loaded directly as
+// an ICD - so validation cannot run on the development machine at all. A plain
+// JVM on a machine that does have a loader can run the same code with the layer
+// watching, including a VM using a software implementation like Mesa lavapipe.
+//
+// Natives for every platform this might be copied to are included. LWJGL picks
+// the right one at runtime and ignores the rest, so one directory runs anywhere.
+//
+// Fetched straight from Maven Central rather than declared as dependencies.
+// ModDevGradle routes the whole org.lwjgl group exclusively to Minecraft's own
+// library repository, which carries only the platforms Minecraft ships for --
+// so linux-arm64 and windows-arm64, exactly the ones a VM on this machine
+// needs, are unresolvable through the normal path.
+ext.headlessArtifacts = [
+        'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar',
+        'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar',
+        'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux-arm64.jar',
+        'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar',
+        'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows-arm64.jar',
+        'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-macos.jar',
+        'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-macos-arm64.jar',
+
+        'org/lwjgl/lwjgl-vulkan/3.3.3/lwjgl-vulkan-3.3.3.jar',
+        'org/lwjgl/lwjgl-vulkan/3.3.3/lwjgl-vulkan-3.3.3-natives-macos.jar',
+        'org/lwjgl/lwjgl-vulkan/3.3.3/lwjgl-vulkan-3.3.3-natives-macos-arm64.jar',
+
+        'org/lwjgl/lwjgl-shaderc/3.3.3/lwjgl-shaderc-3.3.3.jar',
+        'org/lwjgl/lwjgl-shaderc/3.3.3/lwjgl-shaderc-3.3.3-natives-linux.jar',
+        'org/lwjgl/lwjgl-shaderc/3.3.3/lwjgl-shaderc-3.3.3-natives-linux-arm64.jar',
+        'org/lwjgl/lwjgl-shaderc/3.3.3/lwjgl-shaderc-3.3.3-natives-windows.jar',
+        'org/lwjgl/lwjgl-shaderc/3.3.3/lwjgl-shaderc-3.3.3-natives-windows-arm64.jar',
+        'org/lwjgl/lwjgl-shaderc/3.3.3/lwjgl-shaderc-3.3.3-natives-macos.jar',
+        'org/lwjgl/lwjgl-shaderc/3.3.3/lwjgl-shaderc-3.3.3-natives-macos-arm64.jar',
+
+        // Minecraft normally provides these two.
+        'com/google/code/gson/gson/2.10.1/gson-2.10.1.jar',
+        'org/slf4j/slf4j-api/2.0.9/slf4j-api-2.0.9.jar',
+        'org/slf4j/slf4j-simple/2.0.9/slf4j-simple-2.0.9.jar',
+]
+
+tasks.register('headlessLibs') {
+    group = 'verification'
+    description = 'Downloads the libraries the headless distribution needs'
+
+    def target = layout.buildDirectory.dir('headless-libs')
+    def artifacts = headlessArtifacts
+    outputs.dir(target)
+
+    doLast {
+        def directory = target.get().asFile
+        directory.mkdirs()
+        artifacts.each { path ->
+            def file = new File(directory, path.substring(path.lastIndexOf('/') + 1))
+            if (file.exists() && file.length() > 0) {
+                return
+            }
+            def url = "https://repo1.maven.org/maven2/${path}"
+            logger.lifecycle("Fetching ${file.name}")
+            new URI(url).toURL().withInputStream { input ->
+                file.withOutputStream { output -> output << input }
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation 'org.lwjgl:lwjgl-vulkan:3.3.3'
     implementation 'org.lwjgl:lwjgl-shaderc:3.3.3'
-    runtimeOnly 'org.lwjgl:lwjgl-shaderc:3.3.3:natives-linux'
-    runtimeOnly 'org.lwjgl:lwjgl-shaderc:3.3.3:natives-macos'
-    runtimeOnly 'org.lwjgl:lwjgl-shaderc:3.3.3:natives-macos-arm64'
-    runtimeOnly 'org.lwjgl:lwjgl-shaderc:3.3.3:natives-windows'
+
+    lwjglVulkanModules.each { module ->
+        runtimeOnly module                 // published jar's dependencies
+        additionalRuntimeClasspath module  // the dev run's game classpath
+    }
+}
+
+// The public API on its own.
+//
+// Published for other mods to compile against, and used as the sample's only
+// dependency on this project. Keeping it a separate artifact is what makes the
+// API boundary real: anything not in here is not something a consumer can
+// reach, and the compiler enforces that rather than a naming convention.
+tasks.register('apiJar', Jar) {
+    group = 'build'
+    description = 'Packages the public API that other mods compile against'
+
+    archiveClassifier = 'api'
+    from(sourceSets.main.output) {
+        include 'com/novacraftshader/api/**'
+        // ComputeSupport hands back a FeatureState, so it is part of the
+        // surface whether or not it lives in the api package.
+        include 'com/novacraftshader/capability/**'
+    }
+}
+
+dependencies {
+    // Everything the sample can see. NeoForge because it is a mod; the API jar
+    // because that is what it consumes. No access to the mod's internals.
+    sampleCompileOnly files(tasks.named('apiJar'))
+}
+
+tasks.named('compileSampleJava') {
+    dependsOn 'apiJar'
 }
 
 jar {
@@ -88,6 +228,22 @@ jar {
                 "Implementation-Timestamp": new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
         ])
     }
+}
+
+// Assemble a directory that runs the Vulkan layer on any machine with a JVM.
+// Copy build/headless somewhere and run tools/headless-run.sh; nothing else is
+// needed, not even a GPU if the target has a software Vulkan implementation.
+tasks.register('headlessDist', Sync) {
+    group = 'verification'
+    description = 'Builds a standalone distribution that runs the Vulkan layer without Minecraft'
+
+    dependsOn 'headlessLibs'
+
+    into layout.buildDirectory.dir('headless')
+    from(layout.buildDirectory.dir('headless-libs')) { into 'lib' }
+    from(tasks.named('jar')) { into 'lib' }
+    from('tools/headless-run.sh') { filePermissions { unix('755') } }
+    from('tools/headless-run.cmd')
 }
 
 publishing {

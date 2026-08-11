@@ -1,0 +1,56 @@
+{
+  "_comment": [
+    "Per-scene comparison limits for tools/compare.py.",
+    "",
+    "These are for determinism checks: the same machine, the same build, two",
+    "runs of tools/scenes/capture-all.txt. They are deliberately tight, because",
+    "anything that moves here is a bug in the harness rather than a GPU",
+    "difference. Cross-machine baselines need looser numbers and belong in",
+    "their own file - see the plan's test matrix, section 12.",
+    "",
+    "Every non-zero allowance below traces to one cause: Minecraft's water",
+    "texture is a 32-frame animation that cycles forever and cannot be frozen",
+    "from the client tick. Scenes that see water, even at the edge of the",
+    "frame, cannot be pixel-exact. Everything else is exact and must stay that",
+    "way.",
+    "",
+    "Measured on an Apple Silicon Mac at a 2560x1440 framebuffer on 2026-08-10.",
+    "The framebuffer size matters more than the GPU here: these are counts of",
+    "differing pixels. Re-measure before loosening any of these."
+  ],
+  "scenes": {
+    "sky": {
+      "exact": true,
+      "note": "No water in frame. Measured 0 differing pixels across runs."
+    },
+    "terrain-opaque": {
+      "exact": true,
+      "note": "Opaque geometry only. Measured 0 differing pixels across runs."
+    },
+    "hud": {
+      "exact": true,
+      "note": "Needs a long wait-stable: the vignette converges 1% per frame. Measured 0 differing pixels once settled."
+    },
+    "entities": {
+      "exact": false,
+      "maxMae": 0.05,
+      "maxDiffRatio": 0.0005,
+      "note": "The water pool clips the north edge of the frame, so the pixels that differ are water pixels and their magnitude is bounded by the water scene's, not by this scene's own first measurement. What separates this scene from water-translucent is how few pixels are affected, which maxDiffRatio guards. Measured across runs: 287-503 px (<0.00014), max channel delta up to 47.",
+      "maxChannelDifference": 64
+    },
+    "cutout-foliage": {
+      "exact": false,
+      "maxMae": 0.05,
+      "maxDiffRatio": 0.0005,
+      "note": "The water pool clips the north edge of the frame, so the pixels that differ are water pixels and their magnitude is bounded by the water scene's, not by this scene's own first measurement. What separates this scene from water-translucent is how few pixels are affected, which maxDiffRatio guards. Measured across runs: 287-503 px (<0.00014), max channel delta up to 47.",
+      "maxChannelDifference": 64
+    },
+    "water-translucent": {
+      "exact": false,
+      "maxMae": 1.0,
+      "maxDiffRatio": 0.06,
+      "note": "The pool fills the frame and its texture animates. Measured 142094 px (0.0385), MAE 0.30, max channel delta 48.",
+      "maxChannelDifference": 64
+    }
+  }
+}

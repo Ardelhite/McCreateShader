@@ -1,0 +1,39 @@
+#version 450
+
+// Self-test shader: c = a * scale + b, one element per invocation.
+//
+// Chosen because it exercises every part of the compute path that later work
+// depends on -- two read-only storage buffers, one written, push constants, and
+// a bounds check for the tail of a dispatch -- while staying simple enough that
+// the CPU reference it is compared against is obviously correct.
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer InputA {
+    float a[];
+};
+
+layout(std430, binding = 1) readonly buffer InputB {
+    float b[];
+};
+
+layout(std430, binding = 2) writeonly buffer Output {
+    float c[];
+};
+
+layout(push_constant) uniform Params {
+    uint count;
+    float scale;
+} params;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+
+    // The dispatch rounds up to whole workgroups, so the last group runs past
+    // the end of the data. Without this the shader writes out of bounds.
+    if (index >= params.count) {
+        return;
+    }
+
+    c[index] = a[index] * params.scale + b[index];
+}

@@ -1,0 +1,125 @@
+package com.novacraftshader.integration;
+
+import com.mojang.logging.LogUtils;
+import com.novacraftshader.NovaCraftShader;
+import com.novacraftshader.api.NovaCraftShaderCompute;
+import com.novacraftshader.core.VulkanContext;
+import com.novacraftshader.core.VulkanProbe;
+import com.novacraftshader.diagnostics.ArtifactRun;
+import com.novacraftshader.diagnostics.CapabilityReport;
+import com.novacraftshader.diagnostics.CapabilityReporter;
+import com.novacraftshader.diagnostics.ValidationMessageCollector;
+import com.novacraftshader.testing.TestControllerServer;
+import net.minecraft.SharedConstants;
+import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.ModList;
+import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.fml.loading.FMLPaths;
+import org.slf4j.Logger;
+
+import java.nio.file.Path;
+
+/**
+ * Ties the mod into NeoForge's client startup.
+ *
+ * <p>Only the client side exists, so there is no server hook to write. The
+ * probe runs once during client setup and writes its report next to the game
+ * directory, where a user can find it and CI can collect it. The TestController
+ * starts afterwards, so its first {@code dump-capabilities} already has
+ * something to return.
+ */
+public final class NeoForgeLifecycle {
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    private final ModContainer container;
+
+    private volatile ArtifactRun run;
+    private volatile VulkanContext vulkan;
+    private volatile CapabilityReport report;
+    private volatile ValidationMessageCollector validation;
+    private volatile TestControllerServer testController;
+
+    public NeoForgeLifecycle(ModContainer container) {
+        this.container = container;
+    }
+
+    /** The most recent capability report, or null before client setup runs. */
+    public CapabilityReport report() {
+        return report;
+    }
+
+    /** Where the mod writes its diagnostics. */
+    public static Path artifactDirectory() {
+        return FMLPaths.GAMEDIR.get().resolve(NovaCraftShader.MOD_ID);
+    }
+
+    /**
+     * Probe Vulkan, write the capability report, and open the control socket.
+     *
+     * <p>Runs through {@code enqueueWork} because client setup is dispatched in
+     * parallel across mods, and Vulkan loading is process-wide state.
+     */
+    public void onClientSetup(FMLClientSetupEvent event) {
+        event.enqueueWork(this::startUp);
+    }
+
+    private void startUp() {
+        run = ArtifactRun.begin(artifactDirectory());
+
+        VulkanProbe.ProbeResult result = VulkanProbe.run(
+                run.logs().resolve("validation.jsonl"),
+                container.getModInfo().getVersion().toString(),
+                minecraftVersion(),
+                neoForgeVersion());
+
+        vulkan = result.context();
+        // At the root rather than inside the run directory: the point of the
+        // cache is to survive launches, and each launch gets a new run id.
+        vulkan.setPipelineCachePath(run.root().resolve("pipeline-cache.bin"));
+        // Other mods reach Vulkan only through the public API.
+        NovaCraftShaderCompute.install(vulkan);
+        report = result.report();
+        validation = result.validation();
+
+        CapabilityReporter.logSummary(report);
+        CapabilityReporter.write(report, run.directory());
+        run.writeManifest(report, validation);
+
+        // The instance stays open for the session, so it has to be released on
+        // the way out. Minecraft offers no client shutdown event that is
+        // guaranteed to run, so this hangs off the JVM instead.
+        Runtime.getRuntime().addShutdownHook(
+                new Thread(this::shutDown, "novacraftshader-shutdown"));
+
+        // The handshake goes at the root, not inside the run directory: a
+        // client has to find it without knowing the run id first.
+        testController = TestControllerServer.start(
+                run, () -> report, () -> validation, () -> vulkan);
+    }
+
+    private void shutDown() {
+        NovaCraftShaderCompute.uninstall();
+        VulkanContext context = vulkan;
+        vulkan = null;
+        if (context != null) {
+            context.close();
+        }
+    }
+
+    private static String minecraftVersion() {
+        try {
+            return SharedConstants.getCurrentVersion().getName();
+        } catch (Throwable t) {
+            LOGGER.debug("Minecraft version unavailable: {}", t.toString());
+            return "unknown";
+        }
+    }
+
+    private static String neoForgeVersion() {
+        return ModList.get()
+                .getModContainerById("neoforge")
+                .map(mod -> mod.getModInfo().getVersion().toString())
+                .orElse("unknown");
+    }
+}

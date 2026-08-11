@@ -1,0 +1,21 @@
+# Smoke run: prove the automation loop end to end without needing a world.
+#
+#   ./gradlew runClient &
+#   tools/testctl.py --script tools/scenes/smoke.txt
+#
+# Every line is a command with key=value arguments. The run stops at the first
+# command that does not return OK, so this doubles as a test.
+
+wait-ready
+
+# Let the title screen settle before capturing. The panorama animates, so this
+# is a smoke check rather than a pixel-exact baseline.
+wait-frames count=60
+capture id=title-screen
+
+# Collect the diagnostics that make a failure reproducible elsewhere.
+dump-capabilities
+dump-validation
+write-manifest
+
+shutdown

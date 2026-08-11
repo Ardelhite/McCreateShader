@@ -1,0 +1,107 @@
+# Capture every test scene.
+#
+#   tools/testctl.py --script tools/scenes/testworld.txt   # once, to build it
+#   tools/testctl.py --script tools/scenes/capture-all.txt # every run
+#
+# Two runs of this script must produce the same images on the same machine.
+# Verify that with tools/compare.py before trusting any diff it reports:
+#
+#   tools/compare.py --baseline <run A> --actual <run B> --exact
+#
+# Every scene waits for the frame to stop changing rather than for a fixed
+# number of frames. Minecraft has renderer state that converges slowly -- the
+# HUD vignette moves 1% of the way to its target per frame -- so a fixed count
+# produces images that differ between runs for reasons unrelated to rendering.
+
+wait-ready
+
+# Always start from the title screen and load the world fresh, so a capture run
+# is the same whether or not something was already loaded. Harmless when
+# nothing is loaded.
+disconnect
+
+# ---- pin down everything that would otherwise vary ------------------------
+# Comparison is per-pixel, so the window size has to match between runs. Note
+# that on a HiDPI display the framebuffer is larger than the window; baselines
+# are per-machine anyway.
+set-resolution width=1280 height=720
+
+# Clouds drift, particles are random, view bob depends on player motion, and
+# the fov/screen effect scales react to game state. All of it off.
+set-options fov=70 guiScale=2 renderDistance=8 simulationDistance=8 biomeBlendRadius=0 mipmapLevels=0 framerateLimit=60
+set-options graphics=FANCY clouds=OFF particles=MINIMAL ambientOcclusion=true entityShadows=false
+set-options bobView=false fovEffectScale=0 screenEffectScale=0 gamma=0.5 enableVsync=false entityDistanceScaling=1.0
+
+# Stop the game pausing when the window loses focus. Without this an unrelated
+# window taking focus mid-run opens the pause menu over the world, and every
+# capture after it is of a blurred menu instead of the scene. capture refuses
+# to fire while a screen is open, but this is what prevents it happening.
+stay-focused
+
+create-world world=novacraft-test seed=20260810 preset=flat
+
+# Re-assert rather than trusting the save: a world built by an older revision of
+# testworld.txt would otherwise carry its own settings into this run.
+command cmd='gamerule doDaylightCycle false'
+command cmd='gamerule doWeatherCycle false'
+command cmd='gamerule randomTickSpeed 0'
+command cmd='time set noon'
+command cmd='weather clear'
+command cmd='gamemode spectator @p'
+
+# Stop the server ticking. Nothing moves, nothing grows, and the only thing
+# left changing between frames is the renderer itself.
+freeze
+
+hide-gui hide=1
+
+# ---- sky --------------------------------------------------------------
+teleport x=0.5 y=-56 z=0.5
+camera yaw=0 pitch=-75
+wait-chunks
+wait-stable
+capture id=sky
+
+# ---- opaque terrain, to the south ---------------------------------------
+teleport x=0.5 y=-58 z=0.5
+camera yaw=0 pitch=0
+wait-chunks
+wait-stable
+capture id=terrain-opaque
+
+# ---- water and translucency, to the north --------------------------------
+# Water has an animated texture that cycles forever, so this never truly
+# settles. A generous timeout lets it converge as far as it can and the scene
+# is then judged with a loose tolerance; see tools/scenes/thresholds.json.
+camera yaw=180 pitch=10
+wait-chunks
+wait-stable timeoutMs=8000 bestEffort=1 tolerance=2
+capture id=water-translucent
+
+# ---- cutout geometry, to the east ----------------------------------------
+camera yaw=-90 pitch=0
+wait-chunks
+wait-stable timeoutMs=8000 bestEffort=1 tolerance=2
+capture id=cutout-foliage
+
+# ---- entities, to the west -----------------------------------------------
+camera yaw=90 pitch=0
+wait-chunks
+wait-stable
+capture id=entities
+
+# ---- HUD -----------------------------------------------------------------
+# The vignette only converges while the GUI is being drawn, and it starts from
+# whatever it was when the GUI was last visible. It moves 1% of the remaining
+# distance per frame, so this is by far the slowest scene to settle and needs
+# an exact-match wait to know when it has.
+hide-gui hide=0
+camera yaw=0 pitch=0
+wait-stable stableChecks=5 timeoutMs=180000
+capture id=hud
+
+hide-gui hide=1
+unfreeze
+
+dump-validation
+write-manifest

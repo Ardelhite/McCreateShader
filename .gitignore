@@ -43,3 +43,11 @@ src/generated/
 # Decompiled / reference classes (at repo root)
 /com/
 /patches/
+
+# Python
+__pycache__/
+*.pyc
+
+# 計画書と旧計画メモ。リポジトリ外の資料として手元に置く
+/vulkan_molten_api_mod_plan.md
+/plan.md

@@ -1,0 +1,41 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="ncscomputesample"
+version="0.1.0"
+displayName="NovaCraftShader Compute Sample"
+authors="Imperial Architects"
+description='''
+A worked example of using NovaCraftShader's compute API from another mod.
+
+Runs one-dimensional heat diffusion on the GPU during client setup and checks
+the result. Compiles against the published API jar alone, so it also serves as
+proof that the API is sufficient without reaching into the implementation.
+'''
+
+[[dependencies.ncscomputesample]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1,)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.ncscomputesample]]
+    modId="minecraft"
+    type="required"
+    versionRange="[1.21.1,1.22)"
+    ordering="NONE"
+    side="CLIENT"
+
+# Ordering matters, not presence. The sample degrades politely when
+# NovaCraftShader is absent, so it is optional rather than required -- but when
+# it is there it has to finish starting up first, or support() reports "not
+# ready yet" and the sample does nothing.
+[[dependencies.ncscomputesample]]
+    modId="novacraftshader"
+    type="optional"
+    versionRange="[0.1.0,)"
+    ordering="AFTER"
+    side="CLIENT"
