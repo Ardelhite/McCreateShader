@@ -135,4 +135,80 @@ public final class MacObjC {
             LibFFI.ffi_call(cif, OBJC_MSG_SEND, null, argumentValues);
         }
     }
+
+    /** {@code [receiver selector:(CGSize){width, height}]}, via libffi. */
+    public static void sendSize(long receiver, long selector,
+                                double width, double height) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer elements = stack.mallocPointer(3);
+            elements.put(LibFFI.ffi_type_double)
+                    .put(LibFFI.ffi_type_double)
+                    .put(MemoryUtil.NULL)
+                    .flip();
+            FFIType sizeType = FFIType.calloc(stack)
+                    .type(LibFFI.FFI_TYPE_STRUCT)
+                    .elements(elements);
+
+            PointerBuffer argumentTypes = stack.mallocPointer(3);
+            argumentTypes.put(LibFFI.ffi_type_pointer)
+                    .put(LibFFI.ffi_type_pointer)
+                    .put(sizeType)
+                    .flip();
+
+            FFICIF cif = FFICIF.calloc(stack);
+            int status = LibFFI.ffi_prep_cif(cif, LibFFI.FFI_DEFAULT_ABI,
+                    FFIType.create(LibFFI.ffi_type_void.address()), argumentTypes);
+            if (status != LibFFI.FFI_OK) {
+                throw new IllegalStateException("ffi_prep_cif failed: " + status);
+            }
+
+            ByteBuffer receiverValue = stack.malloc(8);
+            receiverValue.putLong(0, receiver);
+            ByteBuffer selectorValue = stack.malloc(8);
+            selectorValue.putLong(0, selector);
+            ByteBuffer sizeValue = stack.malloc(16);
+            sizeValue.putDouble(0, width).putDouble(8, height);
+
+            PointerBuffer argumentValues = stack.mallocPointer(3);
+            argumentValues.put(MemoryUtil.memAddress(receiverValue))
+                    .put(MemoryUtil.memAddress(selectorValue))
+                    .put(MemoryUtil.memAddress(sizeValue))
+                    .flip();
+
+            LibFFI.ffi_call(cif, OBJC_MSG_SEND, null, argumentValues);
+        }
+    }
+
+    /** {@code [receiver selector:(double)value]}, via libffi (CGFloat arg). */
+    public static void sendDouble(long receiver, long selector, double value) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer argumentTypes = stack.mallocPointer(3);
+            argumentTypes.put(LibFFI.ffi_type_pointer)
+                    .put(LibFFI.ffi_type_pointer)
+                    .put(LibFFI.ffi_type_double)
+                    .flip();
+
+            FFICIF cif = FFICIF.calloc(stack);
+            int status = LibFFI.ffi_prep_cif(cif, LibFFI.FFI_DEFAULT_ABI,
+                    FFIType.create(LibFFI.ffi_type_void.address()), argumentTypes);
+            if (status != LibFFI.FFI_OK) {
+                throw new IllegalStateException("ffi_prep_cif failed: " + status);
+            }
+
+            ByteBuffer receiverValue = stack.malloc(8);
+            receiverValue.putLong(0, receiver);
+            ByteBuffer selectorValue = stack.malloc(8);
+            selectorValue.putLong(0, selector);
+            ByteBuffer doubleValue = stack.malloc(8);
+            doubleValue.putDouble(0, value);
+
+            PointerBuffer argumentValues = stack.mallocPointer(3);
+            argumentValues.put(MemoryUtil.memAddress(receiverValue))
+                    .put(MemoryUtil.memAddress(selectorValue))
+                    .put(MemoryUtil.memAddress(doubleValue))
+                    .flip();
+
+            LibFFI.ffi_call(cif, OBJC_MSG_SEND, null, argumentValues);
+        }
+    }
 }

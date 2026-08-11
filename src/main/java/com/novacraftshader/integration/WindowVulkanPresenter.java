@@ -98,6 +98,7 @@ public final class WindowVulkanPresenter {
     private final float[] gridFloats = new float[SkyGrid.FLOAT_COUNT];
     private int layerWidth;
     private int layerHeight;
+    private float layerScale = 1f;
 
     /**
      * Vsync by pacing, not by FIFO: a FIFO present blocks the game thread
@@ -297,12 +298,20 @@ public final class WindowVulkanPresenter {
 
         int width;
         int height;
+        float scale;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             IntBuffer pWidth = stack.mallocInt(1);
             IntBuffer pHeight = stack.mallocInt(1);
             GLFW.glfwGetWindowSize(window, pWidth, pHeight);
             width = pWidth.get(0);
             height = pHeight.get(0);
+            // Retina: the layer is sized in points but drawn in pixels. A
+            // NO_API window reports no framebuffer of its own, so the content
+            // scale is the source of truth.
+            java.nio.FloatBuffer pScaleX = stack.mallocFloat(1);
+            java.nio.FloatBuffer pScaleY = stack.mallocFloat(1);
+            GLFW.glfwGetWindowContentScale(window, pScaleX, pScaleY);
+            scale = Math.max(1f, pScaleX.get(0));
         }
         if (width <= 0 || height <= 0) {
             // Minimized. A normal pause, same as an unavailable drawable.
@@ -310,12 +319,13 @@ public final class WindowVulkanPresenter {
         }
 
         if (!initialized) {
-            String failure = initialize(window, width, height);
+            String failure = initialize(window, width, height, scale);
             if (failure != null) {
                 return failure;
             }
-        } else if (width != layerWidth || height != layerHeight) {
-            String failure = resize(width, height);
+        } else if (width != layerWidth || height != layerHeight
+                || scale != layerScale) {
+            String failure = resize(width, height, scale);
             if (failure != null) {
                 return failure;
             }
@@ -348,7 +358,8 @@ public final class WindowVulkanPresenter {
             return SKIPPED;
         }
         if (imageIndex < 0) {
-            if (swapchain.recreate(layerWidth, layerHeight)) {
+            if (swapchain.recreate(Math.round(layerWidth * layerScale),
+                    Math.round(layerHeight * layerScale))) {
                 return "swapchain was out of date; recreated";
             }
             return "image acquisition failed and recreation did not help";
@@ -681,7 +692,7 @@ public final class WindowVulkanPresenter {
 
     // ---- setup ----
 
-    private String initialize(long window, int width, int height) {
+    private String initialize(long window, int width, int height, float scale) {
         if (context == null || context.selectedDevice() == null) {
             return "Vulkan is unavailable: " + (context == null ? "no context" : context.detail());
         }
@@ -722,6 +733,9 @@ public final class WindowVulkanPresenter {
         // between our per-frame size polls.
         MacObjC.send(metalLayer, MacObjC.sel("setAutoresizingMask:"), 18L);
         MacObjC.sendRect(metalLayer, MacObjC.sel("setFrame:"), 0, 0, width, height);
+        MacObjC.sendDouble(metalLayer, MacObjC.sel("setContentsScale:"), scale);
+        MacObjC.sendSize(metalLayer, MacObjC.sel("setDrawableSize:"),
+                width * (double) scale, height * (double) scale);
         MacObjC.send(backingLayer, MacObjC.sel("addSublayer:"), metalLayer);
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -741,7 +755,9 @@ public final class WindowVulkanPresenter {
         if (!Swapchain.supportsPresentation(context, surface, device.computeQueueFamily())) {
             return "The queue family cannot present to the window surface.";
         }
-        swapchain = Swapchain.create(device, surface, width, height, true);
+        int pixelWidth = Math.round(width * scale);
+        int pixelHeight = Math.round(height * scale);
+        swapchain = Swapchain.create(device, surface, pixelWidth, pixelHeight, true);
         if (swapchain == null) {
             return "Swapchain creation failed on the window surface.";
         }
@@ -751,16 +767,18 @@ public final class WindowVulkanPresenter {
             return "Command pool creation failed.";
         }
 
-        String renderFailure = createRenderResources(device, width, height);
+        String renderFailure = createRenderResources(device, pixelWidth, pixelHeight);
         if (renderFailure != null) {
             return renderFailure;
         }
 
         layerWidth = width;
         layerHeight = height;
+        layerScale = scale;
         initialized = true;
-        LOGGER.info("Vulkan window presenter up: {}x{} points, full-window CAMetalLayer, "
-                + "sky pass. The game window is now drawn by Vulkan.", width, height);
+        LOGGER.info("Vulkan window presenter up: {}x{} points at {}x scale "
+                + "({}x{} pixels), full-window CAMetalLayer. The game window is "
+                + "now drawn by Vulkan.", width, height, scale, pixelWidth, pixelHeight);
         return null;
     }
 
@@ -856,30 +874,37 @@ public final class WindowVulkanPresenter {
         return null;
     }
 
-    private String resize(int width, int height) {
+    private String resize(int width, int height, float scale) {
         // Wait for in-flight work before the resources go away under it.
         while (!inFlight.isEmpty()) {
             CommandPool.Submission submission = inFlight.pollFirst();
             submission.await(CommandPool.DEFAULT_TIMEOUT_NANOS);
             submission.close();
         }
+        int pixelWidth = Math.round(width * scale);
+        int pixelHeight = Math.round(height * scale);
         MacObjC.sendRect(metalLayer, MacObjC.sel("setFrame:"), 0, 0, width, height);
-        if (!swapchain.recreate(width, height)) {
-            return "swapchain recreation failed at " + width + "x" + height;
+        MacObjC.sendDouble(metalLayer, MacObjC.sel("setContentsScale:"), scale);
+        MacObjC.sendSize(metalLayer, MacObjC.sel("setDrawableSize:"),
+                width * (double) scale, height * (double) scale);
+        if (!swapchain.recreate(pixelWidth, pixelHeight)) {
+            return "swapchain recreation failed at " + pixelWidth + "x" + pixelHeight;
         }
 
         // The pipeline bakes the viewport and the target its extent, so both
         // follow the window.
         LogicalDevice device = context.computeDevice();
         closeRenderResources();
-        String failure = createRenderResources(device, width, height);
+        String failure = createRenderResources(device, pixelWidth, pixelHeight);
         if (failure != null) {
             return failure;
         }
 
         layerWidth = width;
         layerHeight = height;
-        LOGGER.info("Window presenter resized to {}x{}", width, height);
+        layerScale = scale;
+        LOGGER.info("Window presenter resized to {}x{} points at {}x",
+                width, height, scale);
         return null;
     }
 }
