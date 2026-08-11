@@ -80,6 +80,7 @@ public final class WindowVulkanPresenter {
     private RenderTarget target;
     private GraphicsPipeline pipeline;
     private TerrainPipeline terrainPipeline;
+    private TerrainPipeline translucentPipeline;
     private boolean atlasBound;
     private GpuBuffer[] vertexSlots;
     private ByteBuffer vertexScratch;
@@ -210,6 +211,10 @@ public final class WindowVulkanPresenter {
         if (vertexScratch != null) {
             MemoryUtil.memFree(vertexScratch);
             vertexScratch = null;
+        }
+        if (translucentPipeline != null) {
+            translucentPipeline.close();
+            translucentPipeline = null;
         }
         if (terrainPipeline != null) {
             terrainPipeline.close();
@@ -365,14 +370,17 @@ public final class WindowVulkanPresenter {
         }
         if (!atlasBound) {
             terrainPipeline.bindAtlas(atlas);
+            translucentPipeline.bindAtlas(atlas);
             atlasBound = true;
         }
 
         org.joml.Matrix4f base = new org.joml.Matrix4f();
         org.joml.Matrix4f model = new org.joml.Matrix4f();
 
-        terrainPipeline.bind(commandBuffer);
         for (TerrainMirror.Pass pass : passes) {
+            TerrainPipeline active = pass.translucent()
+                    ? translucentPipeline : terrainPipeline;
+            active.bind(commandBuffer);
             // clipFix * projection * view; each section adds its translation.
             base.set(CLIP_FIX).mul(pass.projection()).mul(pass.view());
             for (TerrainMirror.SectionDraw section : pass.sections()) {
@@ -383,7 +391,7 @@ public final class WindowVulkanPresenter {
                 base.translate(section.offsetX(), section.offsetY(), section.offsetZ(),
                         model);
                 model.get(0, pushScratch);
-                terrainPipeline.draw(commandBuffer, mesh.vertices(), quadIndices,
+                active.draw(commandBuffer, mesh.vertices(), quadIndices,
                         mesh.indexCount(), pushScratch);
                 terrainDrawsLastFrame++;
             }
@@ -575,9 +583,14 @@ public final class WindowVulkanPresenter {
         }
 
         terrainPipeline = TerrainPipeline.create(context, device, target,
-                context.pipelineCacheHandle());
+                context.pipelineCacheHandle(), false);
         if (terrainPipeline == null) {
             return "Terrain pipeline creation failed.";
+        }
+        translucentPipeline = TerrainPipeline.create(context, device, target,
+                context.pipelineCacheHandle(), true);
+        if (translucentPipeline == null) {
+            return "Translucent pipeline creation failed.";
         }
         // A fresh pipeline means a fresh descriptor set; the atlas must be
         // written into it again before the next terrain draw.

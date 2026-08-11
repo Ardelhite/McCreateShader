@@ -70,6 +70,7 @@ final class TestCommands {
     static List<String> names() {
         return List.of("help", "wait-ready", "create-world", "load-world", "disconnect",
                 "command", "teleport", "camera", "time", "weather", "freeze", "unfreeze",
+                "respawn",
                 "set-options", "set-resolution", "hide-gui", "stay-focused",
                 "set-renderer", "set-shaderpack", "metal-overlay", "window-mode",
                 "wait-frames", "wait-chunks", "wait-stable", "capture", "benchmark",
@@ -101,6 +102,7 @@ final class TestCommands {
             case "hide-gui" -> onClient(request, timeout,
                     () -> ClientScene.hideGui(request.number("hide", 1) != 0));
             case "stay-focused" -> onClient(request, timeout, ClientScene::stayFocused);
+            case "respawn" -> onClient(request, timeout, ClientScene::respawn);
             case "wait-frames" -> waitFrames(request, timeout);
             case "wait-chunks" -> waitChunks(request, timeout);
             case "wait-stable" -> waitStable(request, timeout);

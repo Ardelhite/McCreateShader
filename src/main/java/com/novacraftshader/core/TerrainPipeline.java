@@ -142,10 +142,15 @@ public final class TerrainPipeline implements AutoCloseable {
     /**
      * Build the pipeline against a target. Compiles its own shaders.
      *
+     * @param translucent when true, alpha blending is on and depth writes are
+     *                    off -- the vanilla translucent-pass state. Depth
+     *                    testing stays on either way, so water still hides
+     *                    behind terrain.
      * @return the pipeline, or null on failure; the reason is logged
      */
     public static TerrainPipeline create(VulkanContext context, LogicalDevice device,
-                                         RenderTarget target, long pipelineCache) {
+                                         RenderTarget target, long pipelineCache,
+                                         boolean translucent) {
         ShaderCompiler compiler = context.shaderCompiler();
         if (compiler == null) {
             LOGGER.error("The shader compiler is unavailable");
@@ -263,7 +268,7 @@ public final class TerrainPipeline implements AutoCloseable {
             layout = handle.get(0);
 
             long pipeline = createPipeline(device, target, pipelineCache, stack,
-                    vertexModule, fragmentModule, layout);
+                    vertexModule, fragmentModule, layout, translucent);
             // The modules are baked into the pipeline (or creation failed);
             // either way they are no longer needed.
             destroyModules(device, vertexModule, fragmentModule);
@@ -340,7 +345,7 @@ public final class TerrainPipeline implements AutoCloseable {
     private static long createPipeline(LogicalDevice device, RenderTarget target,
                                        long pipelineCache, MemoryStack stack,
                                        long vertexModule, long fragmentModule,
-                                       long layout) {
+                                       long layout, boolean translucent) {
         VkPipelineShaderStageCreateInfo.Buffer stages =
                 VkPipelineShaderStageCreateInfo.calloc(2, stack);
         stages.get(0)
@@ -413,17 +418,29 @@ public final class TerrainPipeline implements AutoCloseable {
                 VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                         .depthTestEnable(true)
-                        .depthWriteEnable(true)
+                        // Translucent geometry must not occlude what is drawn
+                        // behind it later in the same pass; vanilla does the
+                        // same with its depth mask.
+                        .depthWriteEnable(!translucent)
                         .depthCompareOp(VK10.VK_COMPARE_OP_LESS);
 
         VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
                 VkPipelineColorBlendAttachmentState.calloc(1, stack);
         blendAttachment.get(0)
-                .blendEnable(false)
+                .blendEnable(translucent)
                 .colorWriteMask(VK10.VK_COLOR_COMPONENT_R_BIT
                         | VK10.VK_COLOR_COMPONENT_G_BIT
                         | VK10.VK_COLOR_COMPONENT_B_BIT
                         | VK10.VK_COLOR_COMPONENT_A_BIT);
+        if (translucent) {
+            blendAttachment.get(0)
+                    .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
+                    .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                    .colorBlendOp(VK10.VK_BLEND_OP_ADD)
+                    .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
+                    .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                    .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
+        }
         VkPipelineColorBlendStateCreateInfo colorBlend =
                 VkPipelineColorBlendStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)

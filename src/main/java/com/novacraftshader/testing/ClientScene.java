@@ -161,6 +161,26 @@ final class ClientScene {
         return null;
     }
 
+    /**
+     * Click the respawn button a dead player cannot click for itself.
+     *
+     * <p>A test that kills the player -- deliberately or by accident -- would
+     * otherwise be stuck: the death screen persists across rejoins, and no
+     * other command can act on a dead player.
+     */
+    static String respawn() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return "No player; load a world first.";
+        }
+        if (!mc.player.isDeadOrDying()) {
+            return null;
+        }
+        mc.player.respawn();
+        mc.setScreen(null);
+        return null;
+    }
+
     /** Whether a screen is covering the world right now. */
     static boolean hasScreenOpen() {
         return Minecraft.getInstance().screen != null;

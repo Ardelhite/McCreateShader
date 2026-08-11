@@ -76,16 +76,19 @@ public final class TerrainMirror {
     record SectionDraw(float offsetX, float offsetY, float offsetZ, VertexBuffer key) {}
 
     /** One recorded terrain pass of the current frame. */
-    record Pass(Matrix4f view, Matrix4f projection, List<SectionDraw> sections) {}
+    record Pass(String name, boolean translucent, Matrix4f view, Matrix4f projection,
+                List<SectionDraw> sections) {}
 
     /**
-     * The opaque-ish passes, in the order vanilla draws them. All three share
-     * the BLOCK vertex format and an opaque depth-tested pipeline; the cutout
-     * pair relies on the shader's alpha discard where vanilla uses alpha
-     * testing. Translucent is not here -- it needs blending and back-to-front
-     * order, which is the next increment.
+     * The terrain passes, in the order vanilla draws them. All four share the
+     * BLOCK vertex format; the cutout pair relies on the shader's alpha
+     * discard where vanilla uses alpha testing, and translucent switches to a
+     * blending pipeline with its sections recorded back to front, mirroring
+     * vanilla's reversed iteration. Within-mesh sorting is vanilla's own
+     * resort, inherited with the mesh bytes.
      */
-    private static final String[] PASS_ORDER = {"solid", "cutout_mipped", "cutout"};
+    private static final String[] PASS_ORDER = {"solid", "cutout_mipped", "cutout",
+            "translucent"};
 
     private record Retired(GpuBuffer buffer, int framesLeft) {}
 
@@ -207,6 +210,7 @@ public final class TerrainMirror {
         if (name == null) {
             return;
         }
+        boolean translucent = type == RenderType.translucent();
         List<SectionDraw> sections = new ArrayList<>();
         for (SectionRenderDispatcher.RenderSection section : visible) {
             if (section.getCompiled().isEmpty(type)) {
@@ -219,7 +223,13 @@ public final class TerrainMirror {
                     (float) (origin.getZ() - cameraZ),
                     section.getBuffer(type)));
         }
-        currentPasses.put(name, new Pass(new Matrix4f(view), new Matrix4f(projection), sections));
+        if (translucent) {
+            // The visible list runs front to back; vanilla walks it backwards
+            // for this pass so nearer water blends over farther water.
+            java.util.Collections.reverse(sections);
+        }
+        currentPasses.put(name, new Pass(name, translucent,
+                new Matrix4f(view), new Matrix4f(projection), sections));
     }
 
     private static String passName(RenderType type) {
@@ -231,6 +241,9 @@ public final class TerrainMirror {
         }
         if (type == RenderType.cutout()) {
             return "cutout";
+        }
+        if (type == RenderType.translucent()) {
+            return "translucent";
         }
         return null;
     }
