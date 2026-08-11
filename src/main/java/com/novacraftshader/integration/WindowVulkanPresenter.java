@@ -81,6 +81,9 @@ public final class WindowVulkanPresenter {
     private GraphicsPipeline pipeline;
     private TerrainPipeline terrainPipeline;
     private TerrainPipeline translucentPipeline;
+    private com.novacraftshader.core.EntityPipeline entityPipeline;
+    private ByteBuffer entityPushScratch;
+    private long entityDrawsLastFrame;
     private boolean atlasBound;
     private GpuBuffer[] vertexSlots;
     private ByteBuffer vertexScratch;
@@ -156,7 +159,9 @@ public final class WindowVulkanPresenter {
         report.put("surfaceSize", swapchain == null ? null
                 : swapchain.width() + "x" + swapchain.height());
         report.put("terrainDrawsLastFrame", terrainDrawsLastFrame);
+        report.put("entityDrawsLastFrame", entityDrawsLastFrame);
         report.put("terrain", TerrainMirror.report());
+        report.put("immediate", ImmediateMirror.report());
         report.put("lastError", lastError);
         return report;
     }
@@ -174,6 +179,10 @@ public final class WindowVulkanPresenter {
         if (pushScratch != null) {
             MemoryUtil.memFree(pushScratch);
             pushScratch = null;
+        }
+        if (entityPushScratch != null) {
+            MemoryUtil.memFree(entityPushScratch);
+            entityPushScratch = null;
         }
         if (commands != null) {
             commands.close();
@@ -211,6 +220,11 @@ public final class WindowVulkanPresenter {
         if (vertexScratch != null) {
             MemoryUtil.memFree(vertexScratch);
             vertexScratch = null;
+        }
+        ImmediateMirror.setPipeline(null);
+        if (entityPipeline != null) {
+            entityPipeline.close();
+            entityPipeline = null;
         }
         if (translucentPipeline != null) {
             translucentPipeline.close();
@@ -308,6 +322,7 @@ public final class WindowVulkanPresenter {
             target.begin(commandBuffer);
             pipeline.draw(commandBuffer, skyVertices, SkyGrid.VERTEX_COUNT);
             recordTerrain(commandBuffer);
+            recordEntities(commandBuffer);
             target.end(commandBuffer);
 
             target.color().transition(commandBuffer,
@@ -342,7 +357,6 @@ public final class WindowVulkanPresenter {
         if (!swapchain.present(imageIndex)) {
             return "presentation reported the swapchain out of date";
         }
-        TerrainMirror.endFrame();
         return null;
     }
 
@@ -395,6 +409,40 @@ public final class WindowVulkanPresenter {
                         mesh.indexCount(), pushScratch);
                 terrainDrawsLastFrame++;
             }
+        }
+    }
+
+    /**
+     * Plan Phase 4 step 4: entities and block entities, replayed from the
+     * immediate-mode mirror in the order the game drew them, after terrain in
+     * the same pass so depth sorts everything together.
+     */
+    private void recordEntities(org.lwjgl.vulkan.VkCommandBuffer commandBuffer) {
+        entityDrawsLastFrame = 0;
+        if (entityPipeline == null || !ImmediateMirror.isInstalled()) {
+            return;
+        }
+        java.util.List<ImmediateMirror.Draw> draws = ImmediateMirror.draws();
+        GpuBuffer arena = ImmediateMirror.arena();
+        GpuBuffer quadIndices = TerrainMirror.quadIndexBuffer();
+        if (draws.isEmpty() || arena == null || quadIndices == null) {
+            return;
+        }
+
+        org.joml.Matrix4f mvp = new org.joml.Matrix4f();
+        entityPipeline.bind(commandBuffer);
+        for (ImmediateMirror.Draw draw : draws) {
+            long textureSet = ImmediateMirror.textureSet(draw.textureGlId());
+            if (textureSet == VK10.VK_NULL_HANDLE) {
+                continue;
+            }
+            mvp.set(CLIP_FIX).mul(draw.projection()).mul(draw.modelView());
+            mvp.get(0, entityPushScratch);
+            entityPushScratch.putFloat(64, draw.red()).putFloat(68, draw.green())
+                    .putFloat(72, draw.blue()).putFloat(76, draw.alpha());
+            entityPipeline.draw(commandBuffer, arena, draw.arenaOffset(), textureSet,
+                    quadIndices, draw.indexCount(), entityPushScratch);
+            entityDrawsLastFrame++;
         }
     }
 
@@ -591,6 +639,16 @@ public final class WindowVulkanPresenter {
                 context.pipelineCacheHandle(), true);
         if (translucentPipeline == null) {
             return "Translucent pipeline creation failed.";
+        }
+        entityPipeline = com.novacraftshader.core.EntityPipeline.create(
+                context, device, target, context.pipelineCacheHandle());
+        if (entityPipeline == null) {
+            return "Entity pipeline creation failed.";
+        }
+        ImmediateMirror.setPipeline(entityPipeline);
+        if (entityPushScratch == null) {
+            entityPushScratch = MemoryUtil.memAlloc(
+                    com.novacraftshader.core.EntityPipeline.PUSH_CONSTANT_BYTES);
         }
         // A fresh pipeline means a fresh descriptor set; the atlas must be
         // written into it again before the next terrain draw.

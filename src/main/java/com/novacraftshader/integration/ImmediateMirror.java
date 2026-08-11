@@ -1,0 +1,343 @@
+package com.novacraftshader.integration;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.novacraftshader.core.EntityPipeline;
+import com.novacraftshader.core.GpuBuffer;
+import com.novacraftshader.core.CommandPool;
+import com.novacraftshader.core.DeviceMemory;
+import com.novacraftshader.core.GpuImage;
+import com.novacraftshader.core.LogicalDevice;
+import com.novacraftshader.core.VulkanContext;
+import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VkBufferImageCopy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Mirrors the game's immediate-mode meshes -- entities and block entities --
+ * into Vulkan, one frame at a time.
+ *
+ * <p>Terrain meshes persist across frames, so {@link TerrainMirror} keys them
+ * by buffer identity. Immediate meshes exist for exactly one draw: built,
+ * uploaded, drawn, discarded. The mirror therefore copies each mesh's bytes
+ * into a per-frame <em>arena</em> -- one growable shared-memory buffer per
+ * frame slot, rotated so frames still in flight keep theirs -- and records
+ * alongside it everything GL read from ambient state at that moment: both
+ * RenderSystem matrices, the bound texture and the shader colour. Replaying
+ * the list reproduces the draws without ever having paused the game.
+ *
+ * <p>Only {@code NEW_ENTITY} quads are captured, which is the format all
+ * entity and block-entity geometry shares. Text, GUI, clouds and sky pass
+ * through untouched -- their formats differ, and they belong to later steps.
+ *
+ * <p>Textures are mirrored once per GL texture id via {@code glGetTexImage}
+ * (the shadow context is current on this thread), each getting a descriptor
+ * set from the entity pipeline. Animated or reloaded textures are stale until
+ * eviction is added.
+ */
+public final class ImmediateMirror {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(ImmediateMirror.class);
+
+    /** Arena slots. Two frames may be in flight; a third is being written. */
+    private static final int ARENA_SLOTS = 3;
+
+    private static final long INITIAL_ARENA_BYTES = 1 << 20;
+
+    /** One recorded immediate draw. */
+    record Draw(long arenaOffset, int indexCount, int textureGlId,
+                Matrix4f modelView, Matrix4f projection,
+                float red, float green, float blue, float alpha) {}
+
+    private record MirroredTexture(GpuImage image, long descriptorSet) {}
+
+    private static VulkanContext context;
+    private static DeviceMemory allocator;
+    private static CommandPool commands;
+
+    private static final GpuBuffer[] arenas = new GpuBuffer[ARENA_SLOTS];
+    private static int arenaIndex;
+    private static long arenaCursor;
+    private static final List<Draw> draws = new ArrayList<>();
+
+    private static final Map<Integer, MirroredTexture> textures = new HashMap<>();
+    private static EntityPipeline pipelineForSets;
+
+    private static long capturedMeshes;
+    private static long skippedMeshes;
+    private static long droppedForSpace;
+
+    private ImmediateMirror() {}
+
+    /** Render thread. Called alongside {@link TerrainMirror#install}. */
+    public static void install(VulkanContext vulkanContext) {
+        context = vulkanContext;
+        LogicalDevice device = vulkanContext.computeDevice();
+        if (device != null && device.isUsable()) {
+            allocator = new DeviceMemory(device);
+            commands = CommandPool.create(device);
+        }
+    }
+
+    /** The pipeline that owns the texture descriptor sets. Presenter calls. */
+    public static void setPipeline(EntityPipeline pipeline) {
+        if (pipelineForSets != pipeline) {
+            // Sets from the old pipeline's pool are gone with it; the images
+            // survive and re-register lazily.
+            pipelineForSets = pipeline;
+            textures.replaceAll((id, entry) ->
+                    new MirroredTexture(entry.image(), VK10.VK_NULL_HANDLE));
+        }
+    }
+
+    public static boolean isInstalled() {
+        return allocator != null;
+    }
+
+    /** Release everything. After the presenter's device wait. */
+    public static void uninstall() {
+        draws.clear();
+        for (int i = 0; i < ARENA_SLOTS; i++) {
+            if (arenas[i] != null) {
+                arenas[i].close();
+                arenas[i] = null;
+            }
+        }
+        for (MirroredTexture texture : textures.values()) {
+            texture.image().close();
+        }
+        textures.clear();
+        pipelineForSets = null;
+        if (commands != null) {
+            commands.close();
+            commands = null;
+        }
+        if (allocator != null) {
+            allocator.close();
+            allocator = null;
+        }
+        context = null;
+    }
+
+    // ---- called from the mixin ----
+
+    /** An immediate mesh is about to be drawn by GL; mirror it if entity-like. */
+    public static void capture(MeshData mesh) {
+        if (allocator == null) {
+            return;
+        }
+        MeshData.DrawState state = mesh.drawState();
+        if (state.format() != DefaultVertexFormat.NEW_ENTITY
+                || state.mode() != VertexFormat.Mode.QUADS) {
+            skippedMeshes++;
+            return;
+        }
+
+        ByteBuffer bytes = mesh.vertexBuffer();
+        int byteCount = bytes.remaining();
+        GpuBuffer arena = arenaFor(byteCount);
+        if (arena == null) {
+            droppedForSpace++;
+            return;
+        }
+        long offset = arenaCursor;
+        if (arena.write(bytes.duplicate(), offset) != null) {
+            droppedForSpace++;
+            return;
+        }
+        arenaCursor = offset + byteCount;
+
+        int vertexCount = state.vertexCount();
+        TerrainMirror.ensureQuadCapacity(vertexCount / 4);
+
+        float[] color = RenderSystem.getShaderColor();
+        draws.add(new Draw(offset, vertexCount / 4 * 6,
+                RenderSystem.getShaderTexture(0),
+                new Matrix4f(RenderSystem.getModelViewMatrix()),
+                new Matrix4f(RenderSystem.getProjectionMatrix()),
+                color[0], color[1], color[2], color[3]));
+        capturedMeshes++;
+    }
+
+    // ---- consumed by the presenter ----
+
+    public static List<Draw> draws() {
+        return draws;
+    }
+
+    public static GpuBuffer arena() {
+        return arenas[arenaIndex];
+    }
+
+    /**
+     * The descriptor set for a draw's texture, mirroring it on first sight.
+     *
+     * @return the set, or VK_NULL_HANDLE when the texture cannot be mirrored
+     */
+    public static long textureSet(int glId) {
+        if (pipelineForSets == null) {
+            return VK10.VK_NULL_HANDLE;
+        }
+        MirroredTexture existing = textures.get(glId);
+        if (existing != null && existing.descriptorSet() != VK10.VK_NULL_HANDLE) {
+            return existing.descriptorSet();
+        }
+        GpuImage image = existing != null ? existing.image() : readTextureFromGl(glId);
+        if (image == null) {
+            return VK10.VK_NULL_HANDLE;
+        }
+        long set = pipelineForSets.registerTexture(image);
+        textures.put(glId, new MirroredTexture(image, set));
+        return set;
+    }
+
+    /** Rotate the arena and forget the frame. Presenter calls after present. */
+    public static void endFrame() {
+        draws.clear();
+        arenaIndex = (arenaIndex + 1) % ARENA_SLOTS;
+        arenaCursor = 0;
+    }
+
+    /** For the TestController. */
+    public static Map<String, Object> report() {
+        Map<String, Object> report = new LinkedHashMap<>();
+        report.put("installed", isInstalled());
+        report.put("drawsThisFrame", draws.size());
+        report.put("capturedMeshes", capturedMeshes);
+        report.put("skippedMeshes", skippedMeshes);
+        report.put("droppedForSpace", droppedForSpace);
+        report.put("textures", textures.size());
+        GpuBuffer arena = arenas[arenaIndex];
+        report.put("arenaBytes", arena == null ? 0 : arena.size());
+        return report;
+    }
+
+    // ---- internals ----
+
+    /** The current arena with room for {@code more} bytes, growing if needed. */
+    private static GpuBuffer arenaFor(int more) {
+        GpuBuffer arena = arenas[arenaIndex];
+        long needed = arenaCursor + more;
+        if (arena != null && needed <= arena.size()) {
+            return arena;
+        }
+        long capacity = arena == null ? INITIAL_ARENA_BYTES : arena.size();
+        while (capacity < needed) {
+            capacity *= 2;
+        }
+        GpuBuffer grown = GpuBuffer.create(context.computeDevice(), allocator, capacity,
+                VK10.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, DeviceMemory.Use.HOST_UPLOAD);
+        if (grown == null) {
+            return null;
+        }
+        if (arena != null) {
+            // Copy what this frame already wrote, then let the old buffer go:
+            // this slot's previous use is ARENA_SLOTS frames old and long done.
+            ByteBuffer copy = MemoryUtil.memAlloc((int) arenaCursor);
+            try {
+                copy.limit((int) arenaCursor);
+                if (arenaCursor > 0 && arena.read(copy) == null) {
+                    copy.flip();
+                    grown.write(copy, 0);
+                }
+            } finally {
+                MemoryUtil.memFree(copy);
+            }
+            arena.close();
+        }
+        arenas[arenaIndex] = grown;
+        return grown;
+    }
+
+    private static GpuImage readTextureFromGl(int glId) {
+        int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        ByteBuffer pixels = null;
+        try {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, glId);
+            int width = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                    GL11.GL_TEXTURE_WIDTH);
+            int height = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                    GL11.GL_TEXTURE_HEIGHT);
+            if (width <= 0 || height <= 0) {
+                return null;
+            }
+            pixels = MemoryUtil.memAlloc(width * height * 4);
+            GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA,
+                    GL11.GL_UNSIGNED_BYTE, pixels);
+            return upload(pixels, width, height);
+        } finally {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+            if (pixels != null) {
+                MemoryUtil.memFree(pixels);
+            }
+        }
+    }
+
+    private static GpuImage upload(ByteBuffer pixels, int width, int height) {
+        LogicalDevice device = context.computeDevice();
+        GpuImage image = GpuImage.create(device, allocator, width, height,
+                VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                VK10.VK_IMAGE_USAGE_SAMPLED_BIT | VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (image == null) {
+            return null;
+        }
+        GpuBuffer staging = GpuBuffer.create(device, allocator, (long) width * height * 4,
+                VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, DeviceMemory.Use.HOST_UPLOAD);
+        if (staging == null) {
+            image.close();
+            return null;
+        }
+        try {
+            if (staging.write(pixels.duplicate().clear()) != null) {
+                image.close();
+                return null;
+            }
+            String failure = commands.submit(commandBuffer -> {
+                image.transition(commandBuffer,
+                        VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0, VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+                    region.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
+                    region.get(0).imageSubresource()
+                            .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                            .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                    region.get(0).imageOffset().set(0, 0, 0);
+                    region.get(0).imageExtent().set(width, height, 1);
+                    VK10.vkCmdCopyBufferToImage(commandBuffer, staging.handle(),
+                            image.handle(), VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            region);
+                }
+                image.transition(commandBuffer,
+                        VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT);
+            });
+            if (failure != null) {
+                LOGGER.warn("Entity texture upload failed: {}", failure);
+                image.close();
+                return null;
+            }
+            return image;
+        } finally {
+            staging.close();
+        }
+    }
+}

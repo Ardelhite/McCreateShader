@@ -139,6 +139,41 @@ public final class GpuBuffer implements AutoCloseable {
     }
 
     /**
+     * Copy data into the buffer at an offset.
+     *
+     * <p>For arena-style use, where one buffer carries many appended meshes and
+     * the caller tracks the cursor.
+     *
+     * @return null on success, or the reason it failed
+     */
+    public String write(ByteBuffer source, long offset) {
+        if (!memory.hostVisible()) {
+            return "Buffer memory is not host-visible; upload through a staging buffer.";
+        }
+        int length = source.remaining();
+        if (offset < 0 || offset + length > size) {
+            return "Tried to write " + length + " bytes at offset " + offset
+                    + " into a " + size + " byte buffer.";
+        }
+
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer pData = stack.mallocPointer(1);
+            int result = VK10.vkMapMemory(device.device(), memory.handle(), 0, size, 0, pData);
+            if (result != VK10.VK_SUCCESS) {
+                return "vkMapMemory failed: " + VulkanResult.describe(result);
+            }
+            ByteBuffer mapped = pData.getByteBuffer(0, (int) Math.min(size, Integer.MAX_VALUE));
+            mapped.position((int) offset);
+            mapped.put(source);
+            if (!memory.hostCoherent()) {
+                flushOrInvalidate(stack, offset + length, true);
+            }
+            VK10.vkUnmapMemory(device.device(), memory.handle());
+        }
+        return null;
+    }
+
+    /**
      * Copy data out of the buffer.
      *
      * @param destination receives the data; its remaining capacity is the limit

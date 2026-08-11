@@ -52,7 +52,8 @@ public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
         // and the window mode needs it to record the terrain pass.
         if (mixinClassName.endsWith(".WindowMixin")
                 || mixinClassName.endsWith(".RenderSystemMixin")
-                || mixinClassName.endsWith(".VertexBufferMixin")) {
+                || mixinClassName.endsWith(".VertexBufferMixin")
+                || mixinClassName.endsWith(".BufferUploaderMixin")) {
             return vulkanWindowEnabled;
         }
         // LevelRendererMixin casts its owner to LevelRendererAccessor, so the

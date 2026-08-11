@@ -114,6 +114,7 @@ public final class NeoForgeLifecycle {
             // loads, and any mesh uploaded before installation is simply never
             // mirrored until its section rebuilds.
             TerrainMirror.install(vulkan);
+            ImmediateMirror.install(vulkan);
             VulkanWindowMode.setPresenter(new WindowVulkanPresenter(vulkan));
         }
 
@@ -149,6 +150,9 @@ public final class NeoForgeLifecycle {
             // After the presenter's device wait, so nothing still reads the
             // mirrored buffers.
             TerrainMirror.uninstall();
+        }
+        if (ImmediateMirror.isInstalled()) {
+            ImmediateMirror.uninstall();
         }
         VulkanContext context = vulkan;
         vulkan = null;

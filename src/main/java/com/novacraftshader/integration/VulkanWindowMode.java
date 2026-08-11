@@ -138,5 +138,14 @@ public final class VulkanWindowMode {
         if (current != null) {
             current.frame();
         }
+        // Frame boundary for the mirrors, presented or skipped alike:
+        // immediate draws must not accumulate across skipped frames, and the
+        // arena rotation is what keeps in-flight frames' data alive.
+        if (TerrainMirror.isInstalled()) {
+            TerrainMirror.endFrame();
+        }
+        if (ImmediateMirror.isInstalled()) {
+            ImmediateMirror.endFrame();
+        }
     }
 }

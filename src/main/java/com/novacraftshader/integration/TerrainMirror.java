@@ -271,6 +271,13 @@ public final class TerrainMirror {
         return quadIndices;
     }
 
+    /** Grow the shared quad index buffer for another consumer's mesh. */
+    public static void ensureQuadCapacity(int quads) {
+        if (allocator != null) {
+            ensureQuadIndices(context.computeDevice(), quads);
+        }
+    }
+
     /**
      * The block atlas as a sampled Vulkan image, lifted from GL on first use.
      * Requires the shadow GL context to be current, which it is at flip time.

@@ -10,7 +10,8 @@
     "LevelRendererAccessor",
     "WindowMixin",
     "RenderSystemMixin",
-    "VertexBufferMixin"
+    "VertexBufferMixin",
+    "BufferUploaderMixin"
   ],
   "injectors": {
     "defaultRequire": 1
