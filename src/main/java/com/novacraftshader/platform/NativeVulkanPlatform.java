@@ -51,6 +51,11 @@ final class NativeVulkanPlatform extends AbstractVulkanPlatform {
                 "VK_KHR_win32_surface",
                 "VK_KHR_wayland_surface",
                 "VK_KHR_xcb_surface",
-                "VK_KHR_xlib_surface");
+                "VK_KHR_xlib_surface",
+                // A surface with no window behind it. Presentation goes
+                // nowhere, which is exactly what a headless test wants: the
+                // swapchain, its images, acquisition, presentation and
+                // recreation all behave normally with no display to attach to.
+                "VK_EXT_headless_surface");
     }
 }

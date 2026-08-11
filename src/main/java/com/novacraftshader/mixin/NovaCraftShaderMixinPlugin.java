@@ -1,0 +1,73 @@
+package com.novacraftshader.mixin;
+
+import com.novacraftshader.DevMode;
+import com.novacraftshader.graphics.RenderPath;
+import org.objectweb.asm.tree.ClassNode;
+import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
+import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Decides whether this mod's mixins apply at all.
+ *
+ * <p>Project plan section 9.1: the presence of this mod must not force a
+ * renderer mixin. This is where that is enforced, and it is enforced at the
+ * only place where it can be true rather than nearly true. A mixin that applies
+ * and then checks a flag has already rewritten {@code LevelRenderer}: the
+ * injection points are in the bytecode, the class hash has changed, and any
+ * other mod computing an offset into that method is looking at a different
+ * method. Refusing here means the class is loaded exactly as Minecraft shipped
+ * it.
+ *
+ * <p>The consequence is that the switch is a launch-time one. There is no way
+ * to turn interception on in a running game, because by then the class has been
+ * loaded untransformed. That is the correct trade: the default has to be the
+ * safe one, and a developer who wants the other behaviour can pass a property.
+ */
+public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
+
+    /** Read once. Mixin asks per target class and the answer cannot change. */
+    private boolean enabled;
+
+    @Override
+    public void onLoad(String mixinPackage) {
+        enabled = DevMode.isRenderInterceptionEnabled();
+        if (enabled) {
+            RenderPath.markIntercepting();
+        }
+        // No logger here: this runs during class loading, before the mod's own
+        // logging is set up. The state is reported by dump-renderpath instead,
+        // which is where a test looks anyway.
+    }
+
+    @Override
+    public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        return enabled;
+    }
+
+    @Override
+    public String getRefMapperConfig() {
+        return null;
+    }
+
+    @Override
+    public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) {
+    }
+
+    @Override
+    public List<String> getMixins() {
+        return null;
+    }
+
+    @Override
+    public void preApply(String targetClassName, ClassNode targetClass,
+                         String mixinClassName, IMixinInfo mixinInfo) {
+    }
+
+    @Override
+    public void postApply(String targetClassName, ClassNode targetClass,
+                          String mixinClassName, IMixinInfo mixinInfo) {
+    }
+}

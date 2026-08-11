@@ -9,6 +9,7 @@ import com.novacraftshader.diagnostics.ArtifactRun;
 import com.novacraftshader.diagnostics.CapabilityReport;
 import com.novacraftshader.diagnostics.CapabilityReporter;
 import com.novacraftshader.diagnostics.ValidationMessageCollector;
+import com.novacraftshader.integration.sodium.SodiumIntegration;
 import com.novacraftshader.testing.TestControllerServer;
 import net.minecraft.SharedConstants;
 import net.neoforged.fml.ModContainer;
@@ -39,6 +40,7 @@ public final class NeoForgeLifecycle {
     private volatile CapabilityReport report;
     private volatile ValidationMessageCollector validation;
     private volatile TestControllerServer testController;
+    private volatile VulkanBridge bridge;
 
     public NeoForgeLifecycle(ModContainer container) {
         this.container = container;
@@ -94,12 +96,28 @@ public final class NeoForgeLifecycle {
 
         // The handshake goes at the root, not inside the run directory: a
         // client has to find it without knowing the run id first.
+        // The bridge is what puts Vulkan output on screen at all, since
+        // Minecraft's window belongs to OpenGL.
+        bridge = new VulkanBridge(vulkan);
+        bridge.register(net.neoforged.neoforge.common.NeoForge.EVENT_BUS);
+
+        // Looked at once at startup so a launch log records it, and looked at
+        // again on demand by dump-sodium. Nothing is patched either way: plan
+        // section 9.1 asks that this mod's presence alone not change how Sodium
+        // draws, and at this phase it does not change it at all.
+        SodiumIntegration.logSummary(SodiumIntegration.survey());
+
         testController = TestControllerServer.start(
-                run, () -> report, () -> validation, () -> vulkan);
+                run, () -> report, () -> validation, () -> vulkan, () -> bridge);
     }
 
     private void shutDown() {
         NovaCraftShaderCompute.uninstall();
+        VulkanBridge current = bridge;
+        bridge = null;
+        if (current != null) {
+            current.disable();
+        }
         VulkanContext context = vulkan;
         vulkan = null;
         if (context != null) {

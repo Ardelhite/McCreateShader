@@ -101,6 +101,14 @@ public final class HeadlessMain {
         write(output.resolve("public-api-check.json"), api);
         LOGGER.info("Public API check: {}", api.detail());
 
+        GraphicsCheck.Result graphics = GraphicsCheck.run(probe.context(), output);
+        write(output.resolve("graphics-check.json"), graphics);
+        LOGGER.info("Graphics check: {}", graphics.detail());
+
+        SwapchainCheck.Result swapchain = SwapchainCheck.run(probe.context());
+        write(output.resolve("swapchain-check.json"), swapchain);
+        LOGGER.info("Swapchain check: {}", swapchain.detail());
+
         StressCheck.Result stress = StressCheck.run();
         write(output.resolve("stress-check.json"), stress);
         LOGGER.info("Stress check: {}", stress.detail());
@@ -139,6 +147,18 @@ public final class HeadlessMain {
         if (!api.passed()) {
             LOGGER.error("The public API is not usable: {}", api.detail());
             return 7;
+        }
+        if (!graphics.passed()) {
+            for (String failure : graphics.failures()) {
+                LOGGER.error("Graphics failure: {}", failure);
+            }
+            return 9;
+        }
+        if (!swapchain.passed()) {
+            for (String failure : swapchain.failures()) {
+                LOGGER.error("Swapchain failure: {}", failure);
+            }
+            return 10;
         }
         if (!stress.passed()) {
             for (String failure : stress.failures()) {

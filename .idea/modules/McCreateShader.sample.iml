@@ -10,9 +10,9 @@
     <orderEntry type="inheritedJdk" />
     <orderEntry type="sourceFolder" forTests="false" />
     <orderEntry type="module-library">
-      <library name="Gradle: neoforge-21.1.77-merged.jar">
+      <library name="Gradle: neoforge-21.1.248-merged.jar">
         <CLASSES>
-          <root url="jar://$MODULE_DIR$/../../build/moddev/artifacts/neoforge-21.1.77-merged.jar!/" />
+          <root url="jar://$MODULE_DIR$/../../build/moddev/artifacts/neoforge-21.1.248-merged.jar!/" />
         </CLASSES>
         <JAVADOC />
         <SOURCES />
@@ -27,48 +27,51 @@
         <SOURCES />
       </library>
     </orderEntry>
-    <orderEntry type="library" name="Gradle: net.neoforged:neoform:zip:1.21.1-20240808.144430" level="project" />
-    <orderEntry type="library" scope="PROVIDED" name="Gradle: io.github.llamalad7:mixinextras-neoforge:0.4.1" level="project" />
-    <orderEntry type="library" name="Gradle: net.neoforged.fancymodloader:loader:4.0.31" level="project" />
-    <orderEntry type="library" name="Gradle: net.neoforged.fancymodloader:earlydisplay:4.0.31" level="project" />
-    <orderEntry type="library" name="Gradle: cpw.mods:securejarhandler:3.0.8" level="project" />
+    <orderEntry type="library" name="Gradle: net.neoforged.fancymodloader:loader:4.0.43" level="project" />
+    <orderEntry type="library" name="Gradle: net.neoforged.fancymodloader:earlydisplay:4.0.43" level="project" />
     <orderEntry type="library" name="Gradle: net.neoforged:accesstransformers:10.0.1" level="project" />
-    <orderEntry type="library" name="Gradle: cpw.mods:modlauncher:11.0.4" level="project" />
-    <orderEntry type="library" name="Gradle: org.openjdk.nashorn:nashorn-core:15.4" level="project" />
-    <orderEntry type="library" name="Gradle: org.ow2.asm:asm-commons:9.7" level="project" />
-    <orderEntry type="library" name="Gradle: org.ow2.asm:asm-util:9.7" level="project" />
-    <orderEntry type="library" name="Gradle: org.ow2.asm:asm-analysis:9.7" level="project" />
-    <orderEntry type="library" name="Gradle: org.ow2.asm:asm-tree:9.7" level="project" />
-    <orderEntry type="library" name="Gradle: org.ow2.asm:asm:9.7" level="project" />
-    <orderEntry type="library" name="Gradle: net.neoforged:bus:8.0.2" level="project" />
+    <orderEntry type="library" name="Gradle: net.neoforged:bus:8.0.5" level="project" />
     <orderEntry type="library" name="Gradle: net.neoforged:coremods:7.0.3" level="project" />
-    <orderEntry type="library" name="Gradle: net.neoforged:mergetool:api:2.0.3" level="project" />
-    <orderEntry type="library" name="Gradle: com.electronwill.night-config:toml:3.8.0" level="project" />
-    <orderEntry type="library" name="Gradle: com.electronwill.night-config:core:3.8.0" level="project" />
+    <orderEntry type="library" name="Gradle: cpw.mods:modlauncher:11.0.5" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="Gradle: net.neoforged:mergetool:api:2.0.3" level="project" />
+    <orderEntry type="library" name="Gradle: com.electronwill.night-config:toml:3.8.3" level="project" />
+    <orderEntry type="library" name="Gradle: com.electronwill.night-config:core:3.8.3" level="project" />
     <orderEntry type="library" name="Gradle: net.neoforged:JarJarSelector:0.4.1" level="project" />
     <orderEntry type="library" name="Gradle: net.neoforged:JarJarMetadata:0.4.1" level="project" />
     <orderEntry type="library" name="Gradle: org.apache.maven:maven-artifact:3.8.5" level="project" />
     <orderEntry type="library" name="Gradle: net.jodah:typetools:0.6.3" level="project" />
     <orderEntry type="library" name="Gradle: net.minecrell:terminalconsoleappender:1.3.0" level="project" />
     <orderEntry type="library" name="Gradle: net.fabricmc:sponge-mixin:0.15.2+mixin.0.8.7" level="project" />
+    <orderEntry type="library" name="Gradle: org.openjdk.nashorn:nashorn-core:15.4" level="project" />
     <orderEntry type="library" name="Gradle: org.apache.commons:commons-lang3:3.14.0" level="project" />
-    <orderEntry type="library" name="Gradle: org.apache.logging.log4j:log4j-core:2.22.1" level="project" />
-    <orderEntry type="library" name="Gradle: org.apache.logging.log4j:log4j-api:2.22.1" level="project" />
+    <orderEntry type="library" name="Gradle: cpw.mods:securejarhandler:3.0.8" level="project" />
+    <orderEntry type="library" name="Gradle: org.ow2.asm:asm-commons:9.10.1" level="project" />
+    <orderEntry type="library" name="Gradle: org.ow2.asm:asm-util:9.10.1" level="project" />
+    <orderEntry type="library" name="Gradle: org.ow2.asm:asm-analysis:9.10.1" level="project" />
+    <orderEntry type="library" name="Gradle: org.ow2.asm:asm-tree:9.10.1" level="project" />
+    <orderEntry type="library" name="Gradle: org.ow2.asm:asm:9.10.1" level="project" />
     <orderEntry type="library" name="Gradle: cpw.mods:bootstraplauncher:2.0.2" level="project" />
     <orderEntry type="library" name="Gradle: net.neoforged:JarJarFileSystems:0.4.1" level="project" />
-    <orderEntry type="library" name="Gradle: com.google.code.findbugs:jsr305:3.0.2" level="project" />
-    <orderEntry type="library" scope="PROVIDED" name="Gradle: org.jetbrains:annotations:24.1.0" level="project" />
-    <orderEntry type="library" name="Gradle: ca.weblite:java-objc-bridge:1.1" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="Gradle: io.github.llamalad7:mixinextras-neoforge:0.5.3" level="project" />
     <orderEntry type="library" name="Gradle: com.google.guava:guava:32.1.2-jre" level="project" />
+    <orderEntry type="library" name="Gradle: org.apache.logging.log4j:log4j-api:2.22.1" level="project" />
     <orderEntry type="library" name="Gradle: com.google.code.gson:gson:2.10.1" level="project" />
     <orderEntry type="library" name="Gradle: com.mojang:logging:1.2.7" level="project" />
     <orderEntry type="library" name="Gradle: org.slf4j:slf4j-api:2.0.9" level="project" />
     <orderEntry type="library" name="Gradle: org.antlr:antlr4-runtime:4.13.1" level="project" />
+    <orderEntry type="library" name="Gradle: com.google.code.findbugs:jsr305:3.0.2" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="Gradle: org.jetbrains:annotations:24.1.0" level="project" />
+    <orderEntry type="library" name="Gradle: ca.weblite:java-objc-bridge:1.1" level="project" />
     <orderEntry type="library" name="Gradle: com.machinezoo.noexception:noexception:1.7.1" level="project" />
     <orderEntry type="library" name="Gradle: org.codehaus.plexus:plexus-utils:3.3.0" level="project" />
+    <orderEntry type="library" name="Gradle: org.apache.logging.log4j:log4j-core:2.22.1" level="project" />
     <orderEntry type="library" name="Gradle: org.jline:jline-reader:3.20.0" level="project" />
-    <orderEntry type="library" name="Gradle: com.github.oshi:oshi-core:6.4.10" level="project" />
     <orderEntry type="library" name="Gradle: com.google.guava:failureaccess:1.0.1" level="project" />
+    <orderEntry type="library" name="Gradle: com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava" level="project" />
+    <orderEntry type="library" name="Gradle: org.checkerframework:checker-qual:3.33.0" level="project" />
+    <orderEntry type="library" name="Gradle: com.google.errorprone:error_prone_annotations:2.18.0" level="project" />
+    <orderEntry type="library" name="Gradle: com.google.j2objc:j2objc-annotations:2.8" level="project" />
+    <orderEntry type="library" name="Gradle: com.github.oshi:oshi-core:6.4.10" level="project" />
     <orderEntry type="library" name="Gradle: com.ibm.icu:icu4j:73.2" level="project" />
     <orderEntry type="library" name="Gradle: com.mojang:authlib:6.0.54" level="project" />
     <orderEntry type="library" name="Gradle: com.mojang:blocklist:1.0.10" level="project" />
@@ -106,20 +109,17 @@
     <orderEntry type="library" name="Gradle: org.lwjgl:lwjgl-tinyfd:3.3.3" level="project" />
     <orderEntry type="library" name="Gradle: org.lwjgl:lwjgl:3.3.3" level="project" />
     <orderEntry type="library" name="Gradle: org.lz4:lz4-java:1.8.0" level="project" />
-    <orderEntry type="library" name="Gradle: com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava" level="project" />
-    <orderEntry type="library" name="Gradle: org.checkerframework:checker-qual:3.33.0" level="project" />
-    <orderEntry type="library" name="Gradle: com.google.errorprone:error_prone_annotations:2.18.0" level="project" />
-    <orderEntry type="library" name="Gradle: com.google.j2objc:j2objc-annotations:2.8" level="project" />
     <orderEntry type="library" name="Gradle: org.jline:jline-terminal:3.20.0" level="project" />
     <orderEntry type="module-library" scope="RUNTIME">
-      <library name="Gradle: neoforge-21.1.77-client-extra-aka-minecraft-resources.jar">
+      <library name="Gradle: neoforge-21.1.248-client-extra-aka-minecraft-resources.jar">
         <CLASSES>
-          <root url="jar://$MODULE_DIR$/../../build/moddev/artifacts/neoforge-21.1.77-client-extra-aka-minecraft-resources.jar!/" />
+          <root url="jar://$MODULE_DIR$/../../build/moddev/artifacts/neoforge-21.1.248-client-extra-aka-minecraft-resources.jar!/" />
         </CLASSES>
         <JAVADOC />
         <SOURCES />
       </library>
     </orderEntry>
+    <orderEntry type="library" scope="RUNTIME" name="Gradle: net.neoforged:mergetool:api:2.0.0" level="project" />
     <orderEntry type="library" scope="RUNTIME" name="Gradle: net.neoforged.accesstransformers:at-modlauncher:10.0.1" level="project" />
     <orderEntry type="library" scope="RUNTIME" name="Gradle: net.minecraftforge:srgutils:0.4.15" level="project" />
     <orderEntry type="library" scope="RUNTIME" name="Gradle: org.lwjgl:lwjgl-freetype:natives-macos-arm64:3.3.3" level="project" />

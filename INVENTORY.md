@@ -24,8 +24,6 @@
 git show dcf2a5c:src/main/java/com/novacraft/client/render/backend/vulkan/VulkanSwapchain.java
 ```
 
-作業ツリーの `legacy/vulkan-reference/` は移植作業中の手元コピーで、追跡していない。
-
 ---
 
 ## 2. 接続状態の実態

@@ -122,7 +122,14 @@ public final class ComputeSelfTest {
         long started = System.nanoTime();
         List<AutoCloseable> resources = new ArrayList<>();
 
-        try (DeviceMemory allocator = new DeviceMemory(device)) {
+        DeviceMemory allocator = new DeviceMemory(device);
+        // First in, so the reverse-order close releases it last. Closing it
+        // through try-with-resources would run before the finally block that
+        // closes the buffers it allocated, which reports them as leaked and
+        // then frees them twice.
+        resources.add(allocator);
+
+        try {
             // The context owns the compiler, so its cache survives between
             // runs and a second call reports a hit rather than recompiling.
             ShaderCompiler compiler = context.shaderCompiler();

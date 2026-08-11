@@ -93,11 +93,22 @@ capture id=entities
 # ---- HUD -----------------------------------------------------------------
 # The vignette only converges while the GUI is being drawn, and it starts from
 # whatever it was when the GUI was last visible. It moves 1% of the remaining
-# distance per frame, so this is by far the slowest scene to settle and needs
-# an exact-match wait to know when it has.
+# distance per frame, so this is by far the slowest scene to settle.
+#
+# Waited out by frame count rather than by watching the frame settle. With
+# Sodium installed the frame never becomes bit-identical -- consecutive frames
+# measure MAE 0.000178 with a maximum channel difference of 1, a rounding
+# flicker that does not converge -- so an exact-match wait times out. Loosening
+# that wait to tolerance=1 is worse than useless here: the vignette's own steps
+# fall below 1 long before it has arrived, so the wait returns early and at a
+# different point each launch. Two launches then disagreed on 40% of the frame.
+#
+# A fixed count has no such failure mode. Convergence is geometric at 1% of the
+# remaining distance per frame, so any starting value is within 1/255 of the
+# target after ln(255)/0.01 = 554 frames. 1500 leaves a wide margin.
 hide-gui hide=0
 camera yaw=0 pitch=0
-wait-stable stableChecks=5 timeoutMs=180000
+wait-frames count=1500 timeoutMs=180000
 capture id=hud
 
 hide-gui hide=1

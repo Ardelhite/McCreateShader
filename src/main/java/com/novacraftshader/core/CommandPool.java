@@ -158,6 +158,18 @@ public final class CommandPool implements AutoCloseable {
      * @return the submission, or null if it could not be started
      */
     public Submission submitAsync(Consumer<VkCommandBuffer> recorder) {
+        return submitAsync(recorder, VK10.VK_NULL_HANDLE, VK10.VK_NULL_HANDLE);
+    }
+
+    /**
+     * Record and submit without waiting, optionally synchronizing with
+     * semaphores.
+     *
+     * @param waitOn semaphore to wait on before the work starts, or NULL
+     * @param signal semaphore to signal when it finishes, or NULL
+     */
+    public Submission submitAsync(Consumer<VkCommandBuffer> recorder,
+                                  long waitOn, long signal) {
         VkCommandBuffer commandBuffer;
         long fence;
 
@@ -218,6 +230,19 @@ public final class CommandPool implements AutoCloseable {
                     .sType(VK10.VK_STRUCTURE_TYPE_SUBMIT_INFO)
                     .pCommandBuffers(stack.pointers(commandBuffer));
 
+            if (waitOn != VK10.VK_NULL_HANDLE) {
+                // The stage that waits, not the whole submission: the image is
+                // only needed once something writes colour to it.
+                submitInfo.waitSemaphoreCount(1)
+                        .pWaitSemaphores(stack.longs(waitOn))
+                        .pWaitDstStageMask(stack.ints(
+                                VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                                        | VK10.VK_PIPELINE_STAGE_TRANSFER_BIT));
+            }
+            if (signal != VK10.VK_NULL_HANDLE) {
+                submitInfo.pSignalSemaphores(stack.longs(signal));
+            }
+
             result = device.submitToComputeQueue(submitInfo, fence);
             if (result != VK10.VK_SUCCESS) {
                 discard(commandBuffer, fence);
@@ -232,6 +257,33 @@ public final class CommandPool implements AutoCloseable {
             LOGGER.error("Command recording threw", t);
             return null;
         }
+    }
+
+    /**
+     * Record and submit, waiting on one semaphore and signalling another.
+     *
+     * <p>What presentation needs: the work must not start until the swapchain
+     * image is available, and the present must not start until the work is
+     * done. Doing that with fences instead would serialize the whole pipeline
+     * against the host.
+     *
+     * <p>Waits for completion before returning, so the caller may present
+     * immediately afterwards.
+     *
+     * @param recorder  records into the buffer between begin and end
+     * @param waitOn    semaphore to wait on, or VK_NULL_HANDLE
+     * @param signal    semaphore to signal, or VK_NULL_HANDLE
+     * @return null on success, or the reason it failed
+     */
+    public String submitAndSignal(Consumer<VkCommandBuffer> recorder,
+                                  long waitOn, long signal) {
+        Submission submission = submitAsync(recorder, waitOn, signal);
+        if (submission == null) {
+            return "The work could not be submitted; see the log for the Vulkan error.";
+        }
+        String failure = submission.await(DEFAULT_TIMEOUT_NANOS);
+        submission.close();
+        return failure;
     }
 
     /**

@@ -3,6 +3,13 @@ package com.novacraftshader.testing;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.novacraftshader.compute.ComputeSelfTest;
 import com.novacraftshader.core.VulkanContext;
+import com.novacraftshader.integration.InteropCapabilities;
+import com.novacraftshader.integration.VulkanBridge;
+import com.novacraftshader.integration.sodium.SodiumAdapters;
+import com.novacraftshader.integration.sodium.SodiumAnchor;
+import com.novacraftshader.integration.sodium.SodiumIntegration;
+import com.novacraftshader.integration.sodium.SodiumIntegrationPoint;
+import com.novacraftshader.graphics.RenderPath;
 import com.novacraftshader.diagnostics.ArtifactRun;
 import com.novacraftshader.diagnostics.CapabilityReport;
 import com.novacraftshader.diagnostics.ValidationMessage;
@@ -40,15 +47,18 @@ final class TestCommands {
     private final Supplier<CapabilityReport> reportSupplier;
     private final Supplier<ValidationMessageCollector> validationSupplier;
     private final Supplier<VulkanContext> vulkanSupplier;
+    private final Supplier<VulkanBridge> bridgeSupplier;
     private final ArtifactRun run;
 
     TestCommands(Supplier<CapabilityReport> reportSupplier,
                  Supplier<ValidationMessageCollector> validationSupplier,
                  Supplier<VulkanContext> vulkanSupplier,
+                 Supplier<VulkanBridge> bridgeSupplier,
                  ArtifactRun run) {
         this.reportSupplier = reportSupplier;
         this.validationSupplier = validationSupplier;
         this.vulkanSupplier = vulkanSupplier;
+        this.bridgeSupplier = bridgeSupplier;
         this.run = run;
     }
 
@@ -59,7 +69,9 @@ final class TestCommands {
                 "set-options", "set-resolution", "hide-gui", "stay-focused",
                 "set-renderer", "set-shaderpack",
                 "wait-frames", "wait-chunks", "wait-stable", "capture", "compute-selftest",
-                "dump-capabilities", "dump-validation", "write-manifest", "shutdown");
+                "dump-capabilities", "dump-interop", "dump-sodium", "dump-renderpath",
+                "suppress-pass", "dump-validation", "write-manifest",
+                "shutdown");
     }
 
     TestProtocol.Response dispatch(TestProtocol.Request request) {
@@ -89,15 +101,16 @@ final class TestCommands {
             case "wait-stable" -> waitStable(request, timeout);
             case "capture" -> capture(request, timeout);
             case "compute-selftest" -> computeSelfTest(request);
+            case "dump-interop" -> dumpInterop(request, timeout);
+            case "dump-sodium" -> dumpSodium(request);
+            case "dump-renderpath" -> dumpRenderPath(request);
+            case "suppress-pass" -> suppressPass(request, timeout);
             case "dump-capabilities" -> dumpCapabilities(request);
             case "dump-validation" -> dumpValidation(request);
             case "write-manifest" -> writeManifest(request);
             case "shutdown" -> shutdown(request);
 
-            case "set-renderer" -> TestProtocol.Response.unsupported(request,
-                    "There is no alternative renderer yet. The Vulkan graphics backend "
-                            + "arrives in phase 3; until then Minecraft always renders through "
-                            + "OpenGL.");
+            case "set-renderer" -> setRenderer(request, timeout);
             case "set-shaderpack" -> TestProtocol.Response.unsupported(request,
                     "Shader pack selection arrives with Iris compatibility in phase 5.");
 
@@ -425,6 +438,159 @@ final class TestCommands {
                             + " device memory allocation(s) were left behind.", result);
         }
         return TestProtocol.Response.ok(request, result.detail(), result);
+    }
+
+    /**
+     * Show or hide Vulkan output.
+     *
+     * <p>Not a renderer swap. Minecraft still draws itself with OpenGL; what
+     * this turns on is a Vulkan-rendered image copied onto the screen through
+     * the bridge. Replacing Minecraft's own rendering is the graphics
+     * integration phase, and saying so plainly here is better than a command
+     * that sounds like it did more than it did.
+     */
+    private TestProtocol.Response setRenderer(TestProtocol.Request request, long timeout) {
+        String renderer = request.string("renderer", null);
+        if (renderer == null) {
+            return TestProtocol.Response.error(request,
+                    "set-renderer needs 'renderer' to be vulkan or opengl.");
+        }
+
+        VulkanBridge bridge = bridgeSupplier.get();
+        if (bridge == null) {
+            return TestProtocol.Response.error(request,
+                    "The Vulkan bridge is not ready; client setup has not finished.");
+        }
+
+        return switch (renderer.toLowerCase(java.util.Locale.ROOT)) {
+            case "vulkan" -> {
+                int width = (int) request.number("width",
+                        com.novacraftshader.graphics.TestScene.WIDTH);
+                int height = (int) request.number("height",
+                        com.novacraftshader.graphics.TestScene.HEIGHT);
+                TestProtocol.Response result =
+                        onClient(request, timeout, () -> bridge.enable(width, height));
+                yield result.status() == TestProtocol.Status.OK
+                        ? TestProtocol.Response.ok(request,
+                                "Vulkan output is on screen (" + bridge.describe()
+                                        + "), copied through host memory. Minecraft itself "
+                                        + "still renders with OpenGL.",
+                                Map.of("renderer", "vulkan", "image", bridge.describe()))
+                        : result;
+            }
+            case "opengl" -> {
+                bridge.disable();
+                yield TestProtocol.Response.ok(request,
+                        "Vulkan output hidden; only Minecraft's own OpenGL rendering remains.",
+                        Map.of("renderer", "opengl"));
+            }
+            default -> TestProtocol.Response.error(request,
+                    "Unknown renderer '" + renderer + "'; expected vulkan or opengl.");
+        };
+    }
+
+    /**
+     * Report whether Vulkan and OpenGL can share memory here, and what the
+     * copy currently costs.
+     *
+     * <p>Runs on the render thread: the OpenGL side can only be asked where the
+     * context is current.
+     */
+    private TestProtocol.Response dumpInterop(TestProtocol.Request request, long timeout) {
+        VulkanContext context = vulkanSupplier.get();
+        VulkanBridge bridge = bridgeSupplier.get();
+
+        InteropCapabilities.Report report =
+                onClientValue(() -> InteropCapabilities.query(context), timeout);
+        if (report == null) {
+            return TestProtocol.Response.error(request,
+                    "Could not query the OpenGL side; the render thread did not answer.");
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("interop", report);
+        data.put("bridgeTimings", bridge == null ? null : bridge.timings());
+
+        return TestProtocol.Response.ok(request, report.reason(), data);
+    }
+
+    /**
+     * What the Sodium compatibility matrix says about the installed Sodium.
+     *
+     * <p>Surveyed on demand rather than returning the startup result, so that a
+     * test can see the anchor check itself run. It touches no game state and
+     * needs no render thread, so there is nothing to schedule.
+     */
+    private TestProtocol.Response dumpSodium(TestProtocol.Request request) {
+        SodiumIntegration.Survey survey = SodiumIntegration.survey();
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("survey", survey);
+        data.put("matrix", SodiumAdapters.known().stream()
+                .map(adapter -> Map.of(
+                        "name", adapter.name(),
+                        "points", adapter.points().stream()
+                                .map(SodiumIntegrationPoint::label).toList(),
+                        "anchors", adapter.anchors().stream()
+                                .map(SodiumAnchor::describe).toList()))
+                .toList());
+
+        return TestProtocol.Response.ok(request, survey.summary(), data);
+    }
+
+    /**
+     * What Minecraft's terrain renderer has handed to the interception point.
+     *
+     * <p>Answers three different things with the same command, which is why it
+     * is worth having: whether the mixins were applied at all, whether they are
+     * being reached, and which passes went through them. "Applied but never
+     * reached" is the interesting case -- it means something else owns terrain
+     * rendering.
+     */
+    private TestProtocol.Response dumpRenderPath(TestProtocol.Request request) {
+        if (request.number("reset", 0) != 0) {
+            RenderPath.resetCounts();
+        }
+        RenderPath.Report report = RenderPath.report();
+        return TestProtocol.Response.ok(request, report.summary(), report);
+    }
+
+    /**
+     * Withhold a terrain pass from Minecraft's renderer.
+     *
+     * <p>Nothing draws in its place, so the geometry disappears. That is the
+     * check: a pass that can be made to vanish is a pass a Vulkan renderer
+     * could take, and one that cannot be is a seam that only looked like one.
+     */
+    private TestProtocol.Response suppressPass(TestProtocol.Request request, long timeout) {
+        if (!RenderPath.isIntercepting()) {
+            return TestProtocol.Response.unsupported(request,
+                    "The render mixins were not applied this launch, so no pass can be "
+                            + "withheld. Relaunch with -Dnovacraftshader.render.intercept=true.");
+        }
+
+        String pass = request.string("pass", null);
+        if (pass == null) {
+            RenderPath.clearSuppression();
+            return TestProtocol.Response.ok(request, "All passes handed back to Minecraft.",
+                    RenderPath.report());
+        }
+
+        boolean withhold = request.number("withhold", 1) != 0;
+        RenderPath.suppress(pass, withhold);
+
+        // Let a few frames go by, so the caller can capture straight afterwards
+        // and see the effect rather than the frame before it.
+        TestProtocol.Response settled = waitFrames(new TestProtocol.Request(
+                request.protocol(), request.id(), request.token(), request.command(),
+                Map.of("count", 3), timeout), timeout);
+        if (settled.status() != TestProtocol.Status.OK) {
+            return settled;
+        }
+
+        return TestProtocol.Response.ok(request,
+                (withhold ? "Withholding '" : "Handed back '") + pass + "'.",
+                RenderPath.report());
     }
 
     private TestProtocol.Response dumpCapabilities(TestProtocol.Request request) {

@@ -16,6 +16,13 @@ rendering is left untouched -- when Vulkan is unavailable the mod degrades
 instead of preventing the game from launching.
 '''
 
+# Declared, but inert unless asked for. The config's plugin refuses every mixin
+# in it unless -Dnovacraftshader.render.intercept=true is set, so on a normal
+# launch LevelRenderer is loaded with the bytecode Minecraft shipped. Plan
+# section 9.1: installing this mod must not change how the game draws.
+[[mixins]]
+    config="novacraftshader.mixins.json"
+
 [[dependencies.novacraftshader]]
     modId="neoforge"
     type="required"

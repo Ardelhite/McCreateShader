@@ -45,6 +45,9 @@ DEFAULT_MAX_DIFF_RATIO = 0.00005  # fraction of pixels allowed to differ at all
 DEFAULT_MAX_CHANNEL_DIFF = 24   # largest single-channel difference tolerated
 DEFAULT_PIXEL_TOLERANCE = 2     # per-channel difference counted as "same"
 
+# Sits beside the scene scripts it describes, and is used unless turned off.
+DEFAULT_THRESHOLDS = Path(__file__).resolve().parent / "scenes" / "thresholds.json"
+
 
 class ImageError(Exception):
     """The file was not a PNG this tool can read."""
@@ -332,12 +335,23 @@ class Thresholds:
     scene carries its own, written down with the reason.
     """
 
-    def __init__(self, options, config: dict | None):
+    def __init__(self, options, config: dict | None, sodium: bool = False):
         self.options = options
         self.config = config or {}
+        self.sodium = sodium
 
     def for_scene(self, name: str) -> dict:
-        scene = self.config.get(name, {})
+        scene = dict(self.config.get(name, {}))
+        # Sodium draws terrain itself, and it is measurably less repeatable than
+        # vanilla between launches: on the same machine and build, the water
+        # scene moved 0.6% of its pixels without Sodium and 4.0% with it, and
+        # foliage went from 126 differing pixels to 499. Those are Sodium's
+        # numbers, not a regression, but a single set of limits cannot hold both
+        # -- one loose enough for Sodium would stop catching anything in the
+        # vanilla path. So a scene may carry a second, looser set used only when
+        # the run says Sodium was installed, and the vanilla limits stay tight.
+        if self.sodium:
+            scene.update(scene.get("withSodium", {}))
         return {
             "max_mae": scene.get("maxMae", self.options.max_mae),
             "max_diff_ratio": scene.get("maxDiffRatio", self.options.max_diff_ratio),
@@ -388,20 +402,39 @@ def main() -> int:
     parser.add_argument("--max-channel-difference", type=int,
                         default=DEFAULT_MAX_CHANNEL_DIFF)
     parser.add_argument("--pixel-tolerance", type=int, default=DEFAULT_PIXEL_TOLERANCE)
+    parser.add_argument(
+        "--sodium",
+        action="store_true",
+        help="use each scene's withSodium limits; inferred from the run manifest "
+             "when comparing two runs",
+    )
     parser.add_argument("--exact", action="store_true",
                         help="require zero differing pixels; use for determinism checks")
-    parser.add_argument("--thresholds", type=Path,
-                        help="JSON file of per-scene limits")
+    parser.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS,
+                        help="JSON file of per-scene limits (default: %(default)s)")
+    parser.add_argument("--no-thresholds", action="store_true",
+                        help="ignore the per-scene limits file and use the defaults")
     options = parser.parse_args()
 
+    # Defaulted rather than opt-in. The per-scene limits carry the reason each
+    # scene is allowed to move, measured rather than guessed; leaving them off
+    # by default meant every comparison silently ran on the global defaults and
+    # the file was decoration. A scene that needs looser limits then failed, and
+    # one that should have been exact was judged against a limit far looser than
+    # its own.
     config = None
-    if options.thresholds:
+    if not options.no_thresholds:
         try:
             config = json.loads(options.thresholds.read_text(encoding="utf-8")).get("scenes")
         except (OSError, json.JSONDecodeError) as e:
             print(f"error: cannot read {options.thresholds}: {e}", file=sys.stderr)
             return 1
-    thresholds = Thresholds(options, config)
+    sodium = bool(options.sodium)
+    if options.baseline and not sodium:
+        # Both runs are known to agree on Sodium by the time comparison starts,
+        # so either one answers this.
+        sodium = _sodium_state(options.baseline) not in (None, "absent")
+    thresholds = Thresholds(options, config, sodium)
 
     try:
         if options.baseline:
@@ -425,6 +458,43 @@ def main() -> int:
         return 1
 
 
+def _sodium_state(run_dir: Path):
+    """The Sodium version a run recorded, or None when it did not record one."""
+    manifest = run_dir / "manifest.json"
+    try:
+        sodium = json.loads(manifest.read_text(encoding="utf-8")).get("sodium")
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(sodium, dict):
+        return None
+    return sodium.get("version") or "absent"
+
+
+def _sodium_mismatch(baseline: Path, actual: Path):
+    """
+    Why these two runs must not be compared, or None when they may be.
+
+    Sodium replaces terrain rendering, and the pixels are not the same: a full
+    scene set differs by a mean of 0.24 to 0.54 per channel between the two,
+    which is well past every threshold in thresholds.json. Comparing across the
+    boundary reports five failures that are Sodium working correctly, and the
+    real regression they would be hiding goes unnoticed among them.
+
+    Runs written before the manifest recorded Sodium have no state to check, so
+    they are allowed through rather than blocked on an absence.
+    """
+    left = _sodium_state(baseline)
+    right = _sodium_state(actual)
+    if left is None or right is None or left == right:
+        return None
+    return (
+        f"these runs used different terrain renderers -- baseline has Sodium "
+        f"{left}, the run under test has Sodium {right}. Their pixels differ "
+        f"because of that, not because of a change under test. Re-capture the "
+        f"baseline with the same Sodium state."
+    )
+
+
 def compare_runs(options, thresholds: Thresholds) -> int:
     """Compare every scene shared by two run directories."""
     baseline_scenes = options.baseline / "scenes"
@@ -440,6 +510,11 @@ def compare_runs(options, thresholds: Thresholds) -> int:
     names = sorted(p.name for p in actual_scenes.iterdir() if p.is_dir())
     if not names:
         print(f"error: {actual_scenes} contains no scenes", file=sys.stderr)
+        return 1
+
+    mismatch = _sodium_mismatch(options.baseline, options.actual)
+    if mismatch:
+        print(f"error: {mismatch}", file=sys.stderr)
         return 1
 
     failures = 0

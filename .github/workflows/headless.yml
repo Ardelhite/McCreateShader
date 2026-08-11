@@ -72,6 +72,18 @@ jobs:
             ${{ matrix.validation && '--require-validation' || '' }}
         shell: bash
 
+      - name: Take the render pass path instead of dynamic rendering
+        # Both paths are implemented because the extension is not universal.
+        # Every runner here supports dynamic rendering, so without forcing it
+        # the fallback would never run until a device needed it.
+        run: |
+          python3 tools/ci_headless_check.py \
+            --dist build/headless \
+            --results build/headless/results-renderpass \
+            --policy ${{ matrix.policy }} \
+            "--jvm-arg=-Dnovacraftshader.graphics.forceRenderPass=true"
+        shell: bash
+
       - name: Degrade cleanly when Vulkan is absent
         # Runs on every platform, including the ones that do have Vulkan.
         # Degrading rather than crashing is a requirement, and without this
@@ -95,4 +107,5 @@ jobs:
           path: |
             build/headless/results/
             build/headless/results-degraded/
+            build/headless/results-renderpass/
           if-no-files-found: warn

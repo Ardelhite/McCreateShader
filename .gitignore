@@ -50,4 +50,5 @@ __pycache__/
 
 # 計画書と旧計画メモ。リポジトリ外の資料として手元に置く
 /vulkan_molten_api_mod_plan.md
+/mac_metal_plan.md
 /plan.md

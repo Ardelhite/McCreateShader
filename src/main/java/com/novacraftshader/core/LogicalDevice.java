@@ -3,8 +3,11 @@ package com.novacraftshader.core;
 import com.novacraftshader.capability.FeatureState;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.KHRDynamicRendering;
 import org.lwjgl.vulkan.KHRPortabilitySubset;
+import org.lwjgl.vulkan.KHRSwapchain;
 import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VK13;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkDeviceCreateInfo;
 import org.lwjgl.vulkan.VkDeviceQueueCreateInfo;
@@ -125,6 +128,19 @@ public final class LogicalDevice implements AutoCloseable {
                     .pEnabledFeatures(features)
                     .ppEnabledExtensionNames(utf8List(stack, extensions));
 
+            // Enabling the extension is not enough; the feature it introduces
+            // has to be switched on as well, or every vkCmdBeginRendering is a
+            // validation error.
+            boolean dynamicRendering = RenderTarget.supportsDynamicRendering(info);
+            granted.put("dynamicRendering", dynamicRendering);
+            if (dynamicRendering) {
+                var dynamicRenderingFeatures =
+                        org.lwjgl.vulkan.VkPhysicalDeviceDynamicRenderingFeatures.calloc(stack)
+                                .sType(VK13.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES)
+                                .dynamicRendering(true);
+                createInfo.pNext(dynamicRenderingFeatures.address());
+            }
+
             PointerBuffer pDevice = stack.mallocPointer(1);
             int result = VK10.vkCreateDevice(handle, createInfo, null, pDevice);
             if (result != VK10.VK_SUCCESS) {
@@ -198,6 +214,24 @@ public final class LogicalDevice implements AutoCloseable {
         }
         if (result == VK10.VK_ERROR_DEVICE_LOST) {
             markLost("vkQueueSubmit reported the device as lost");
+        }
+        return result;
+    }
+
+    /**
+     * Present through the compute queue.
+     *
+     * <p>Behind the same lock as submission: {@code vkQueuePresentKHR} needs
+     * the queue externally synchronized just as {@code vkQueueSubmit} does, and
+     * they share one.
+     */
+    public int presentToComputeQueue(org.lwjgl.vulkan.VkPresentInfoKHR presentInfo) {
+        int result;
+        synchronized (queueLock) {
+            result = org.lwjgl.vulkan.KHRSwapchain.vkQueuePresentKHR(computeQueue, presentInfo);
+        }
+        if (result == VK10.VK_ERROR_DEVICE_LOST) {
+            markLost("vkQueuePresentKHR reported the device as lost");
         }
         return result;
     }
@@ -327,6 +361,19 @@ public final class LogicalDevice implements AutoCloseable {
         List<String> extensions = new ArrayList<>();
         if (info.hasExtension(KHRPortabilitySubset.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) {
             extensions.add(KHRPortabilitySubset.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+        }
+        // Presentation. Enabled whenever the device offers it, because whether
+        // a surface will be wanted is not known when the device is created.
+        if (info.hasExtension(KHRSwapchain.VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+            extensions.add(KHRSwapchain.VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        }
+        // Dynamic rendering removes the need for render pass and framebuffer
+        // objects. Core from Vulkan 1.3, so only named explicitly when the
+        // device reports it as an extension on an older version.
+        if (!info.apiVersion().isAtLeast(1, 3)
+                && info.hasExtension(
+                        KHRDynamicRendering.VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
+            extensions.add(KHRDynamicRendering.VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
         }
         return extensions;
     }

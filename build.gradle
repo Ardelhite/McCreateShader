@@ -56,6 +56,12 @@ neoForge {
             systemProperty 'novacraftshader.dev', 'true'
             systemProperty 'novacraftshader.vulkan.validation', 'true'
             systemProperty 'novacraftshader.gitCommit', gitCommit
+            // Off unless asked for. The mixin plugin reads this during class
+            // loading, so it cannot be a run-time toggle -- by the time the
+            // game is up, LevelRenderer has already been loaded one way or the
+            // other. Run with -Prender_intercept=true.
+            systemProperty 'novacraftshader.render.intercept',
+                    project.findProperty('render_intercept') == 'true' ? 'true' : 'false'
         }
     }
 
@@ -150,6 +156,70 @@ ext.headlessArtifacts = [
         'org/slf4j/slf4j-api/2.0.9/slf4j-api-2.0.9.jar',
         'org/slf4j/slf4j-simple/2.0.9/slf4j-simple-2.0.9.jar',
 ]
+
+// Sodium in the dev run, installed the way a player installs it: as a jar in
+// the mods folder.
+//
+// Not a Gradle dependency, and deliberately not on the compile classpath. The
+// version adapter reaches Sodium by reflection precisely so that one build can
+// face several Sodium versions and refuse the ones it does not know -- linking
+// against it at compile time would pin this mod to a single version and make
+// "Sodium is absent" unrepresentable. The mods folder also lets NeoForge unpack
+// Sodium's nested jars, which a classpath entry does not.
+tasks.register('sodiumMod') {
+    group = 'verification'
+    description = 'Installs Sodium into the dev run mods folder'
+
+    def version = project.findProperty('sodium_version')
+    def wanted = project.findProperty('with_sodium').toString() == 'true'
+    def target = layout.projectDirectory.file("run/mods/sodium-${version}.jar")
+    def modsDirectory = layout.projectDirectory.dir('run/mods')
+
+    // Up to date only when the folder already matches what was asked for --
+    // including the absent case, which is a state to reach and not a reason to
+    // skip. Getting this backwards leaves Sodium installed with
+    // -Pwith_sodium=false, and the run then quietly tests the wrong thing.
+    outputs.upToDateWhen { wanted == (target.asFile.length() > 0) }
+
+    doLast {
+        def directory = modsDirectory.asFile
+        // Remove any Sodium already there, so switching version or turning the
+        // property off leaves the run without a stale second copy. Two Sodium
+        // jars in the folder is a load error, not a warning.
+        if (directory.exists()) {
+            directory.listFiles()?.each { file ->
+                if (file.name.startsWith('sodium-') && file.name != target.asFile.name) {
+                    logger.lifecycle("Removing ${file.name}")
+                    file.delete()
+                }
+            }
+        }
+
+        if (!wanted) {
+            if (target.asFile.exists()) {
+                logger.lifecycle("Removing ${target.asFile.name} (with_sodium=false)")
+                target.asFile.delete()
+            }
+            return
+        }
+
+        if (target.asFile.length() > 0) {
+            return
+        }
+
+        directory.mkdirs()
+        def url = "https://api.modrinth.com/maven/maven/modrinth/sodium/" +
+                "${version}/sodium-${version}.jar"
+        logger.lifecycle("Fetching Sodium ${version}")
+        new URI(url).toURL().withInputStream { input ->
+            target.asFile.withOutputStream { output -> output << input }
+        }
+    }
+}
+
+tasks.matching { it.name == 'runClient' }.configureEach {
+    dependsOn 'sodiumMod'
+}
 
 tasks.register('headlessLibs') {
     group = 'verification'

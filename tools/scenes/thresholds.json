@@ -16,7 +16,14 @@
     "",
     "Measured on an Apple Silicon Mac at a 2560x1440 framebuffer on 2026-08-10.",
     "The framebuffer size matters more than the GPU here: these are counts of",
-    "differing pixels. Re-measure before loosening any of these."
+    "differing pixels. Re-measure before loosening any of these.",
+    "",
+    "A scene may carry a 'withSodium' block. compare.py applies it instead of",
+    "the scene's own limits when the run manifest says Sodium was installed.",
+    "Sodium replaces terrain rendering and is measurably less repeatable than",
+    "vanilla between launches; those numbers must not be allowed to loosen the",
+    "vanilla path, which is where a regression in this mod would show up.",
+    "Measured 2026-08-11, Sodium 0.8.12+mc1.21.1, two launches each."
   ],
   "scenes": {
     "sky": {
@@ -25,32 +32,67 @@
     },
     "terrain-opaque": {
       "exact": true,
-      "note": "Opaque geometry only. Measured 0 differing pixels across runs."
+      "note": "Opaque geometry only. Measured 0 differing pixels across runs.",
+      "withSodium": {
+        "exact": false,
+        "maxMae": 0.05,
+        "maxDiffRatio": 5e-05,
+        "maxChannelDifference": 4,
+        "note": "Sodium never makes this frame bit-identical: a rounding flicker of 1 in a single channel persists. Measured 0 differing pixels at the default pixel tolerance, max channel delta 1."
+      }
     },
     "hud": {
       "exact": true,
-      "note": "Needs a long wait-stable: the vignette converges 1% per frame. Measured 0 differing pixels once settled."
+      "note": "Needs a long wait-stable: the vignette converges 1% per frame. Measured 0 differing pixels once settled.",
+      "withSodium": {
+        "exact": false,
+        "maxMae": 0.05,
+        "maxDiffRatio": 5e-05,
+        "maxChannelDifference": 4,
+        "note": "Same 1-level flicker as terrain-opaque, since the world is drawn behind the HUD. Measured max channel delta 1, 0 differing pixels."
+      }
     },
     "entities": {
       "exact": false,
       "maxMae": 0.05,
       "maxDiffRatio": 0.0005,
       "note": "The water pool clips the north edge of the frame, so the pixels that differ are water pixels and their magnitude is bounded by the water scene's, not by this scene's own first measurement. What separates this scene from water-translucent is how few pixels are affected, which maxDiffRatio guards. Measured across runs: 287-503 px (<0.00014), max channel delta up to 47.",
-      "maxChannelDifference": 64
+      "maxChannelDifference": 64,
+      "withSodium": {
+        "exact": false,
+        "maxMae": 0.05,
+        "maxDiffRatio": 0.0005,
+        "maxChannelDifference": 64,
+        "note": "Sodium roughly quadruples the run-to-run pixel count here: 58 px without it, 369 with. Still a thousandth of the frame, and the affected pixels are the water pool clipping the north edge."
+      }
     },
     "cutout-foliage": {
       "exact": false,
       "maxMae": 0.05,
       "maxDiffRatio": 0.0005,
       "note": "The water pool clips the north edge of the frame, so the pixels that differ are water pixels and their magnitude is bounded by the water scene's, not by this scene's own first measurement. What separates this scene from water-translucent is how few pixels are affected, which maxDiffRatio guards. Measured across runs: 287-503 px (<0.00014), max channel delta up to 47.",
-      "maxChannelDifference": 64
+      "maxChannelDifference": 64,
+      "withSodium": {
+        "exact": false,
+        "maxMae": 0.05,
+        "maxDiffRatio": 0.0005,
+        "maxChannelDifference": 64,
+        "note": "126 px without Sodium, 499 with. Same cause as the entities scene."
+      }
     },
     "water-translucent": {
       "exact": false,
       "maxMae": 1.0,
       "maxDiffRatio": 0.06,
       "note": "The pool fills the frame and its texture animates. Measured 142094 px (0.0385), MAE 0.30, max channel delta 48.",
-      "maxChannelDifference": 64
+      "maxChannelDifference": 64,
+      "withSodium": {
+        "exact": false,
+        "maxMae": 1.0,
+        "maxDiffRatio": 0.06,
+        "maxChannelDifference": 64,
+        "note": "The largest gap of any scene. Without Sodium two launches move 0.6% of the frame; with it, 4.0%, MAE 0.28, max channel delta 53. Sodium sorts translucent geometry on its own worker threads, so the order water quads are blended in is not fixed between launches. The existing limits already cover it, which is why this block only restates them - it is here so the measurement is on record."
+      }
     }
   }
 }

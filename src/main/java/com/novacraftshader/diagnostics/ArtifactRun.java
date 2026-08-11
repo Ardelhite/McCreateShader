@@ -3,6 +3,7 @@ package com.novacraftshader.diagnostics;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.novacraftshader.DevMode;
+import com.novacraftshader.integration.sodium.SodiumIntegration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -184,6 +185,20 @@ public final class ArtifactRun {
                             "apiVersion", report.selection().selected().apiVersion().toString()));
             manifest.put("validationState", report.validation().state());
         }
+
+        // Which terrain renderer drew the captures. Sodium replaces it, and the
+        // pixels differ: across a full scene set the two disagree by a mean of
+        // 0.24 to 0.54 per channel, and by up to 250 on a single foliage pixel.
+        // A baseline is therefore only a baseline for the same Sodium state, and
+        // a comparison that does not know which one it holds is comparing two
+        // renderers and calling the difference a regression.
+        SodiumIntegration.Survey sodium = SodiumIntegration.survey();
+        Map<String, Object> sodiumSummary = new LinkedHashMap<>();
+        sodiumSummary.put("installed", sodium.rawVersion() != null);
+        sodiumSummary.put("version", sodium.rawVersion());
+        sodiumSummary.put("state", sodium.state().name());
+        sodiumSummary.put("adapter", sodium.adapterName());
+        manifest.put("sodium", sodiumSummary);
 
         Map<String, Object> validationSummary = new LinkedHashMap<>();
         validationSummary.put("messageCount", validation == null ? 0 : validation.messages().size());

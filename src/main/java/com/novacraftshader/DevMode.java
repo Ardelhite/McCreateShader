@@ -46,6 +46,37 @@ public final class DevMode {
     }
 
     /**
+     * Take the render pass path even on a device that supports dynamic
+     * rendering.
+     *
+     * <p>Both paths exist because the extension is not universal, and both need
+     * exercising. Every machine available to test on supports dynamic
+     * rendering, so without this the fallback would never run until it was
+     * needed -- which is when a broken fallback is least welcome.
+     */
+    public static boolean isRenderPassForced() {
+        return isDevBuild() && Boolean.getBoolean("novacraftshader.graphics.forceRenderPass");
+    }
+
+    /**
+     * Whether the mixins that reach into Minecraft's render path may apply.
+     *
+     * <p>Off unless asked for, and read by a mixin config plugin rather than by
+     * the mixins themselves. That difference is the point: when this is off,
+     * the mixins are never applied and {@code LevelRenderer} is loaded with the
+     * bytecode Minecraft shipped. A check inside an applied mixin would leave
+     * the class transformed and the injection points in place, and would not
+     * satisfy the plan's requirement (section 9.1) that installing this mod not
+     * change how the game draws.
+     *
+     * <p>Read during class loading, long before the mod's own setup runs, so it
+     * cannot depend on anything but a system property.
+     */
+    public static boolean isRenderInterceptionEnabled() {
+        return isDevBuild() && Boolean.getBoolean("novacraftshader.render.intercept");
+    }
+
+    /**
      * Whether the TestController should start.
      *
      * <p>On in a dev run, since driving the game from CI is the point of having

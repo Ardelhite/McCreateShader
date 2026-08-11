@@ -16,7 +16,7 @@ Windows・Linux では Native Vulkan、macOS では MoltenVK 経由で Metal を
 
 ## 現在の到達点
 
-Phase 0（調査・骨格・再現環境）、Phase 1（Vulkan Compute MVP）、Phase 2（公開 Compute API と堅牢化）が完了している。
+Phase 0（調査・骨格・再現環境）、Phase 1（Vulkan Compute MVP）、Phase 2（公開 Compute API と堅牢化）が完了。Phase 3（Graphics 基盤）はオフスクリーン描画と swapchain まで到達。Phase 4（Minecraft 統合）は Vulkan→OpenGL ブリッジのみ着手。
 
 **Phase 0**
 
@@ -55,7 +55,188 @@ tools/testctl.py compute-selftest --pretty
 
 計画書 Phase 2 の完了条件はすべて満たした。転送のバッチ化は計画書では Phase 6（最適化）の項目なので、そちらへ送る。
 
-Graphics（Phase 3 以降）は未着手。
+**Phase 3（Graphics 基盤・実験機能）**
+
+- `GpuImage` — 画像・メモリ・ビューとレイアウト追跡。深度フォーマットはデバイスに問い合わせて選ぶ
+- `RenderTarget` — dynamic rendering と従来 render pass の**両経路**。capability で選択し、`-Dnovacraftshader.graphics.forceRenderPass=true` で切り替えて両方を検証できる
+- `GraphicsPipeline` — 頂点入力・深度テスト・固定ビューポート
+- `Swapchain` — present 対応の確認、画像ごとの render-finished セマフォ、`oldSwapchain` を渡す再生成
+- `TestScene` / `SceneRenderer` — 深度で重なる 3 つの矩形を平坦シェーディングで描画し、6 点のピクセル値を厳密に検査
+
+| 検証項目 | 状態 |
+|---|---|
+| 固定テストシーンの描画 | macOS / Linux で合格。**両実装でピクセル完全一致** |
+| dynamic rendering と render pass の一致 | 両経路が同一画像を生成 |
+| swapchain・acquire・present・**リサイズ再生成** | Linux で 12 フレーム present、validation エラー 0 |
+| validation log | 両環境で 0 件 |
+| Windows での描画 | **未検証**（仮想 GPU に Vulkan ドライバが無い） |
+| 画面への実表示・フルスクリーン切替 | swapchain 経由は**未実装**。ウィンドウが要る（下記ブリッジで代替中） |
+
+**Phase 4（Minecraft 統合）— ごく初期**
+
+Minecraft のウィンドウは OpenGL コンテキスト付きで作られるため、Vulkan の swapchain を載せられない。そこで計画書 §9.2 が最初に指示する経路、**ホストメモリ経由のコピー**でブリッジを作った。Vulkan がオフスクリーンに描き、CPU へ読み戻し、Minecraft のテクスチャとしてアップロードして画面に重ねる。
+
+```bash
+tools/testctl.py set-renderer --arg renderer=vulkan   # Vulkan の描画結果を画面に出す
+tools/testctl.py set-renderer --arg renderer=opengl   # 隠す
+```
+
+実測（ワールド内でキャプチャしたスクリーンショットのピクセル計数）:
+
+| | 純赤 | 純緑 | 純青 | シーン背景 |
+|---|---|---|---|---|
+| ブリッジ ON | 344,064 px | 208,896 px | 252,960 px | 144,352 px |
+| ブリッジ OFF | 0 | 0 | 0 | 0 |
+
+Minecraft の描画がこれらの色を正確に出すことはないので、Vulkan のピクセルが往復を無傷で通ったことの証拠になる。
+
+**これはレンダラの置き換えではない。** Minecraft は従来どおり OpenGL で自分を描いており、その上に Vulkan の画を重ねているだけ。地形・エンティティ・パーティクル・GUI を Vulkan で描く実装は未着手。Sodium については互換マトリクス、Minecraft 描画経路については地形パスを奪える継ぎ目まで到達しているが、どちらも既定では一切作用しない（下記）。
+
+### ゼロコピーは macOS では不可能
+
+`tools/testctl.py dump-interop` で両側の能力を実測できる。この開発機での結果:
+
+```
+GL: 4.1 Metal - 90.5
+GL_EXT_memory_object      : false     ← OpenGL 側に取り込む手段が無い
+GL_EXT_semaphore          : false
+Vulkan external memory    : true
+Vulkan handle types       : [VK_EXT_metal_objects]
+ゼロコピー可能            : false
+```
+
+Vulkan 側はメモリを書き出せるが、**Apple の OpenGL は 4.1 で凍結されており `GL_EXT_memory_object` を持たない**。共有の片側が存在しないため、macOS ではホストメモリ経由のコピーが唯一の経路になる。Linux / Windows の実ドライバなら成立しうるが、この環境では検証できない（Linux VM に GL 無し、Windows VM に Vulkan ドライバ無し）。
+
+### ブリッジの実測費用
+
+定常状態（初回のシェーダーコンパイルを除く）:
+
+| 解像度 | render+readback | convert | upload | 合計 |
+|---|---|---|---|---|
+| 256×256 | 2ms | 0ms | 0ms | **2ms** |
+| 1280×720 | 3ms | 0ms | 0ms | **3ms** |
+| 1920×1080 | 5ms | 1ms | 1ms | **7ms** |
+| 2560×1440 | 12ms | 2ms | 3ms | **17ms** |
+
+初回のみ 45ms（シェーダーコンパイルとパイプライン生成）。2回目以降は pipeline cache が効く。
+
+2560×1440 の 17ms は 60fps の予算 16.7ms を超える。**このブリッジは毎フレーム全画面を運ぶ用途には使えない**。部分更新や低頻度の用途なら成立する。
+
+`docs/legacy/` にあるのは削除した旧 NovaCraft Renderer（Forge 1.20.1）の資料で、現行のものではない。
+
+## Minecraft 描画経路への介入
+
+計画書 §9.1 は「MOD の存在だけで renderer mixin を強制適用しない」ことを求めている。この要件を満たすため、**mixin config plugin の段階で適用可否を決めている**。
+
+```java
+public boolean shouldApplyMixin(String target, String mixin) {
+    return enabled;   // -Dnovacraftshader.render.intercept が無ければ false
+}
+```
+
+適用してから中で if で分岐する方式では要件を満たさない。その時点で `LevelRenderer` は既に書き換わっており、injection point が bytecode に残り、クラスのハッシュも変わる。plugin で拒否すれば、クラスは Minecraft が出荷したそのままロードされる。代償として切り替えは起動時限定になるが、既定側が安全である方を優先した。
+
+```bash
+./gradlew runClient                          # 既定: mixin は適用されない
+./gradlew runClient -Prender_intercept=true  # 適用する
+```
+
+```
+$ python3 tools/testctl.py dump-renderpath
+The render mixins were not applied. Minecraft is drawing with the bytecode it
+shipped; start with -Dnovacraftshader.render.intercept=true to change that.
+```
+
+### 継ぎ目は `LevelRenderer.renderSectionLayer`
+
+1 フレームにつき地形パス 1 回、各呼び出しがそのパスの可視チャンクセクションを全て描く。まとまった量の geometry を一度に奪える最も細い場所。実測で 5 パスを確認:
+
+```
+Reached 5 terrain pass(es): [solid, cutout_mipped, cutout, translucent, tripwire]
+{ "solid": 497, "cutout_mipped": 497, "cutout": 497, "translucent": 497, "tripwire": 497 }
+```
+
+継ぎ目が本物であることは **奪って消えるか**で確認する。Vulkan 側はまだ何も描かないので、奪ったパスの geometry はそのまま消える:
+
+```bash
+python3 tools/testctl.py suppress-pass --arg pass=solid    # 一つ奪う
+python3 tools/testctl.py suppress-pass                     # 全て返す
+```
+
+5 パス全てを奪うと画面から地形が完全に消える（差分 100%、MAE 141）。injection しただけの位置ではなく、実際に所有権を取れる位置であることの確認。
+
+### Sodium が入っていても同じ継ぎ目が効く
+
+Sodium 0.8.12 は `renderSectionLayer` を置き換えるのではなく内側に入るため、HEAD への injection はその上流にある。Sodium 有無どちらでも 5 パスに到達し、どちらでも全パスを奪うと地形が 100% 消える。
+
+つまり **地形パス単位の奪取は version adapter を必要としない**。アダプタが要るのはその先——chunk build、buffer upload、visibility といった Sodium internals に触る段階。
+
+### 適用しても描画は変わらない
+
+`-Prender_intercept=true` で起動し、何も奪わずに全シーンを撮って既定起動と比較した結果は **6/6 PASS**（terrain-opaque と sky は差分 0 ピクセル）。観測のためだけに入った mixin が絵を動かしていないことの確認。
+
+## Sodium
+
+計画書 §9.1 は「MOD の存在だけで renderer mixin を強制適用しない」ことを、§9.3 は「Sodium internals への patch 範囲を version adapter に閉じ込め、version ごとに互換マトリクスを管理する」ことを求めている。現状はそのマトリクスまでで、**patch は一切行っていない**。Sodium は入っていても入っていなくても、これまで通り地形を描く。
+
+```bash
+python3 tools/testctl.py dump-sodium --pretty
+```
+
+```
+Sodium 0.8.12+mc1.21.1 matches Sodium 0.7.x - 0.8.x; all 4 anchors hold.
+Nothing is patched -- Sodium is drawing the world as it always does.
+```
+
+### アンカー方式
+
+version 番号だけでは何も保証されない。Sodium は internals を公開 API としていないため、同じ 1.21.1 向けでも名前とシグネチャが動く。実測した例:
+
+| 統合点 | 0.6.13 | 0.8.12 |
+|---|---|---|
+| chunk build | `ChunkBuildBuffers.createMesh(TerrainRenderPass, boolean)` | `(TerrainRenderPass, int, boolean, boolean)` |
+| buffer upload | `StagingBuffer.enqueueCopy(CommandList, ByteBuffer, GlBuffer, long)` | 同一 |
+| visibility | `OcclusionCuller.findVisible(OcclusionCuller$Visitor, ...)` | `findVisible(lists.RenderSectionVisitor, ...)` |
+| draw submission | `ChunkRenderer.render(..., CameraTransform)` | `render(..., CameraTransform, boolean)` |
+
+4 つのうち 3 つが変わっている。そこで各アダプタは、依存する内部メンバを **アンカー** として宣言し、起動時に実際のクラスへ照合する。1 つでも外れれば `DEGRADED` を返して統合を拒否し、どのメンバが動いたかを名指しする。「0.7 に対応」と表に書くことと、それが今そのマシンで成立していることを分けるための仕組み。
+
+### 開発用の Sodium
+
+`gradle.properties` の `with_sodium` / `sodium_version` で制御する。プレイヤーと同じく `run/mods/` に jar を置く方式で、Gradle 依存にはしていない（compile 時に link すると単一 version に固定され、「Sodium 不在」が表現できなくなる）。
+
+```bash
+./gradlew runClient                        # Sodium あり
+./gradlew runClient -Pwith_sodium=false    # Sodium なし
+```
+
+### Sodium は描画結果を変える
+
+同一マシン・同一ビルドで全シーンを撮り比べた結果、Sodium の有無で **5/6 のシーンが一致しない**（MAE 0.24〜0.54、foliage の最大チャネル差 250）。これは Sodium が正しく動いている証拠であってバグではないが、**ゴールデン画像は Sodium の状態ごとに別物**ということでもある。
+
+そのため manifest.json が Sodium の version を記録し、`compare.py` は状態の違う run 同士の比較を拒否する:
+
+```
+error: these runs used different terrain renderers -- baseline has Sodium absent,
+the run under test has Sodium 0.8.12+mc1.21.1.
+```
+
+### Sodium 下では再現性が落ちる
+
+2 回起動して同じシーンを撮った差分（同一マシン・同一ビルド）:
+
+| シーン | Sodium なし | Sodium あり |
+|---|---|---|
+| sky | 0 px | 0 px |
+| terrain-opaque | 0 px | 0 px（ただし最大チャネル差 1 の揺らぎが残る） |
+| hud | 0 px | 0 px（同上） |
+| entities | 58 px | 369 px |
+| cutout-foliage | 126 px | 499 px |
+| water-translucent | 22,613 px (0.6%) | 146,105 px (4.0%), MAE 0.28 |
+
+water の差が突出しているのは、Sodium が translucent geometry のソートを worker thread で行うため、water quad のブレンド順が起動ごとに固定されないから。
+
+`thresholds.json` の各シーンは `withSodium` ブロックを持ち、run が Sodium ありと記録している場合だけそちらが使われる。vanilla 側の閾値は締めたまま——本 MOD の regression が現れるのはそちら。両経路とも 6/6 PASS を確認済み。
 
 ## 他の MOD から使う
 
@@ -211,6 +392,8 @@ CI から収集する場合は `-Dnovacraftshader.artifacts=<path>` で出力先
 | `novacraftshader.vulkan.validation` | 開発実行で true | Validation Layers の要求。実際に有効になるかは環境次第 |
 | `novacraftshader.testcontroller` | 未設定（有効・ポート自動） | `off` で無効化。数値でポート固定 |
 | `novacraftshader.artifacts` | `<gameDir>/novacraftshader` | artifact の出力先 |
+| `novacraftshader.forceUnavailable` | false | Vulkan 無しを再現し縮退経路を試す |
+| `novacraftshader.graphics.forceRenderPass` | false | dynamic rendering 対応機で従来 render pass 経路を試す |
 | `novacraftshader.gitCommit` | build.gradle が設定 | manifest に記録する commit |
 
 ## ヘッドレス実行（Minecraft 無しでの検証）
@@ -224,7 +407,7 @@ build/headless/headless-run.sh  # ここで実行
 
 `build/headless` を丸ごと別マシンへコピーすればそこで動く。JDK 21 が必要（`JAVA_HOME` で指定可）。Windows は `headless-run.cmd`。
 
-終了コード: 0 = 全合格 / 2 = デバイス無し / 3 = compute 不一致 / 4 = メモリリーク / 5 = validation エラー。
+終了コード: 0 = 全合格 / 2 = デバイス無し / 3 = compute 不一致 / 4 = メモリリーク / 5 = validation エラー / 6 = 契約チェック不良 / 7 = 公開 API 不良 / 8 = ストレス失敗 / 9 = 描画失敗 / 10 = swapchain 失敗。
 
 **これが存在する理由は Validation Layers。** layer は Vulkan loader が提供するもので、macOS には loader が無く MoltenVK が ICD として直接ロードされるため、**開発機では validation を一切動かせない**。実際、descriptor 書き込みの `descriptorCount` が 0 のまま無言で動くバグを macOS では検出できなかった。loader のあるマシン（software 実装の Mesa lavapipe でも可）へ持って行けば、同じコードを layer 監視下で走らせられる。
 

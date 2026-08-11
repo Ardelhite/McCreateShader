@@ -6,6 +6,7 @@ import com.google.gson.JsonSyntaxException;
 import com.mojang.logging.LogUtils;
 import com.novacraftshader.DevMode;
 import com.novacraftshader.core.VulkanContext;
+import com.novacraftshader.integration.VulkanBridge;
 import com.novacraftshader.diagnostics.ArtifactRun;
 import com.novacraftshader.diagnostics.CapabilityReport;
 import com.novacraftshader.diagnostics.ValidationMessageCollector;
@@ -87,7 +88,8 @@ public final class TestControllerServer implements AutoCloseable {
     public static TestControllerServer start(ArtifactRun run,
                                              Supplier<CapabilityReport> report,
                                              Supplier<ValidationMessageCollector> validation,
-                                             Supplier<VulkanContext> vulkan) {
+                                             Supplier<VulkanContext> vulkan,
+                                             Supplier<VulkanBridge> bridge) {
         if (!DevMode.isTestControllerEnabled()) {
             return null;
         }
@@ -101,7 +103,7 @@ public final class TestControllerServer implements AutoCloseable {
 
             TestControllerServer server = new TestControllerServer(
                     socket, token, handshakeFile,
-                    new TestCommands(report, validation, vulkan, run));
+                    new TestCommands(report, validation, vulkan, bridge, run));
 
             server.writeHandshake();
             server.acceptThread.start();
