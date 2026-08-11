@@ -125,6 +125,17 @@ public final class WindowVulkanPresenter {
             lastPassTimings;
 
     private final ArrayDeque<CommandPool.Submission> inFlight = new ArrayDeque<>();
+    private final ArrayDeque<int[]> inFlightQuerySlots = new ArrayDeque<>();
+
+    // GPU per-pass timing via timestamp queries. Slots rotate with frames in
+    // flight; results are read when the owning submission's fence completes.
+    private static final int QUERY_SLOTS = 3;
+    private static final int QUERIES_PER_SLOT = 9; // frame start + up to 8 passes
+    private long queryPool = VK10.VK_NULL_HANDLE;
+    private double timestampPeriodNs;
+    private int querySlotCursor;
+    private volatile java.util.Map<String, Double> lastGpuPassMs;
+    private java.util.List<String> lastPassNames;
     private int consecutiveFailures;
     private volatile String lastError;
     private long presented;
@@ -191,6 +202,9 @@ public final class WindowVulkanPresenter {
             }
             report.put("passRecordMs", passes);
         }
+        java.util.Map<String, Double> gpu = lastGpuPassMs;
+        report.put("gpuMs", queryPool == VK10.VK_NULL_HANDLE
+                ? "unsupported" : (gpu == null ? null : gpu));
         report.put("entityDrawsLastFrame", entityDrawsLastFrame);
         report.put("terrain", TerrainMirror.report());
         report.put("immediate", ImmediateMirror.report());
@@ -207,6 +221,7 @@ public final class WindowVulkanPresenter {
         while (!inFlight.isEmpty()) {
             inFlight.pollFirst().close();
         }
+        inFlightQuerySlots.clear();
         closeRenderResources();
         if (pushScratch != null) {
             MemoryUtil.memFree(pushScratch);
@@ -219,6 +234,10 @@ public final class WindowVulkanPresenter {
         if (sodiumPushScratch != null) {
             MemoryUtil.memFree(sodiumPushScratch);
             sodiumPushScratch = null;
+        }
+        if (queryPool != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyQueryPool(context.computeDevice().device(), queryPool, null);
+            queryPool = VK10.VK_NULL_HANDLE;
         }
         if (commands != null) {
             commands.close();
@@ -334,6 +353,10 @@ public final class WindowVulkanPresenter {
         // Reclaim finished submissions; never wait for one.
         while (!inFlight.isEmpty() && inFlight.peekFirst().isComplete()) {
             inFlight.pollFirst().close();
+            int[] slot = inFlightQuerySlots.pollFirst();
+            if (slot != null && slot[0] >= 0) {
+                readGpuTimings(slot[0], slot[1]);
+            }
         }
         if (inFlight.size() >= Math.max(1, swapchain.imageCount() - 1)) {
             return SKIPPED;
@@ -395,9 +418,12 @@ public final class WindowVulkanPresenter {
                 })
                 .pass("sky", commandBuffer ->
                         pipeline.draw(commandBuffer, skyVertices, SkyGrid.VERTEX_COUNT))
-                .pass("terrain", this::recordTerrain)
-                .pass("sodium-terrain", this::recordSodiumTerrain)
-                .pass("immediate", this::recordEntities)
+                .pass("terrain-opaque", cmd -> recordTerrain(cmd, false))
+                .pass("sodium-opaque", cmd -> recordSodiumTerrain(cmd, false))
+                .pass("entities", cmd -> recordImmediate(cmd, true))
+                .pass("terrain-translucent", cmd -> recordTerrain(cmd, true))
+                .pass("sodium-translucent", cmd -> recordSodiumTerrain(cmd, true))
+                .pass("immediate-rest", cmd -> recordImmediate(cmd, false))
                 .pass("frame-end", commandBuffer -> {
                     target.end(commandBuffer);
                     target.color().transition(commandBuffer,
@@ -423,15 +449,35 @@ public final class WindowVulkanPresenter {
                             VK10.VK_ACCESS_TRANSFER_WRITE_BIT, 0);
                 });
 
-        CommandPool.Submission submission = commands.submitAsync(commandBuffer ->
-                        lastPassTimings = graph.record(commandBuffer),
-                swapchain.imageAvailableSemaphore(),
+        int querySlot = queryPool == VK10.VK_NULL_HANDLE
+                ? -1 : (querySlotCursor++ % QUERY_SLOTS);
+        lastPassNames = graph.passNames();
+        CommandPool.Submission submission = commands.submitAsync(commandBuffer -> {
+            // Whole-frame GPU time only: both timestamps sit outside the
+            // render pass. MoltenVK segfaulted on timestamps inside one, and
+            // on a tile-based GPU the passes execute interleaved anyway, so a
+            // per-pass split inside a single encoder would be fiction.
+            if (querySlot >= 0) {
+                int base = querySlot * QUERIES_PER_SLOT;
+                VK10.vkCmdResetQueryPool(commandBuffer, queryPool, base, 2);
+                VK10.vkCmdWriteTimestamp(commandBuffer,
+                        VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, base);
+            }
+            lastPassTimings = graph.record(commandBuffer);
+            if (querySlot >= 0) {
+                VK10.vkCmdWriteTimestamp(commandBuffer,
+                        VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                        queryPool, querySlot * QUERIES_PER_SLOT + 1);
+            }
+        }, swapchain.imageAvailableSemaphore(),
                 swapchain.renderFinishedSemaphore(imageIndex));
 
         if (submission == null) {
             return "the sky pass could not be submitted; see the log";
         }
         inFlight.addLast(submission);
+        inFlightQuerySlots.addLast(new int[]{querySlot,
+                lastPassNames == null ? 0 : lastPassNames.size()});
 
         if (!swapchain.present(imageIndex)) {
             return "presentation reported the swapchain out of date";
@@ -447,8 +493,11 @@ public final class WindowVulkanPresenter {
      * this very frame. Runs inside the same render pass as the sky, after it,
      * with the depth test sorting them out.
      */
-    private void recordTerrain(org.lwjgl.vulkan.VkCommandBuffer commandBuffer) {
-        terrainDrawsLastFrame = 0;
+    private void recordTerrain(org.lwjgl.vulkan.VkCommandBuffer commandBuffer,
+                               boolean translucentPhase) {
+        if (!translucentPhase) {
+            terrainDrawsLastFrame = 0;
+        }
         if (terrainPipeline == null || !TerrainMirror.isInstalled()) {
             return;
         }
@@ -472,6 +521,9 @@ public final class WindowVulkanPresenter {
         org.joml.Matrix4f model = new org.joml.Matrix4f();
 
         for (TerrainMirror.Pass pass : passes) {
+            if (pass.translucent() != translucentPhase) {
+                continue;
+            }
             TerrainPipeline active = pass.translucent()
                     ? translucentPipeline : terrainPipeline;
             active.bind(commandBuffer);
@@ -509,8 +561,11 @@ public final class WindowVulkanPresenter {
      * immediate-mode mirror in the order the game drew them, after terrain in
      * the same pass so depth sorts everything together.
      */
-    private void recordEntities(org.lwjgl.vulkan.VkCommandBuffer commandBuffer) {
-        entityDrawsLastFrame = 0;
+    private void recordImmediate(org.lwjgl.vulkan.VkCommandBuffer commandBuffer,
+                                 boolean worldPhase) {
+        if (worldPhase) {
+            entityDrawsLastFrame = 0;
+        }
         if (immediatePipelines.isEmpty() || !ImmediateMirror.isInstalled()) {
             return;
         }
@@ -529,6 +584,15 @@ public final class WindowVulkanPresenter {
         org.joml.Matrix4f mvp = new org.joml.Matrix4f();
         com.novacraftshader.core.EntityPipeline bound = null;
         for (ImmediateMirror.Draw draw : draws) {
+            // World-phase entities draw before translucent water so it can
+            // veil them; everything else (particles, GUI, text) draws after.
+            boolean isWorldEntity =
+                    draw.kind() == com.novacraftshader.core.EntityPipeline.Kind.ENTITY
+                    || draw.kind() == com.novacraftshader.core.EntityPipeline
+                            .Kind.ENTITY_TRANSLUCENT;
+            if (isWorldEntity != worldPhase) {
+                continue;
+            }
             boolean needsTexture =
                     draw.kind() != com.novacraftshader.core.EntityPipeline.Kind.GUI_COLOR;
             long textureSet = needsTexture
@@ -557,8 +621,11 @@ public final class WindowVulkanPresenter {
      * Sodium's terrain, replayed from the mirrored region arenas as multi-draw
      * batches. Empty unless Sodium is installed and its mixins applied.
      */
-    private void recordSodiumTerrain(org.lwjgl.vulkan.VkCommandBuffer commandBuffer) {
-        sodiumDrawsLastFrame = 0;
+    private void recordSodiumTerrain(org.lwjgl.vulkan.VkCommandBuffer commandBuffer,
+                                     boolean translucentPhase) {
+        if (!translucentPhase) {
+            sodiumDrawsLastFrame = 0;
+        }
         if (sodiumPipeline == null || !SodiumTerrainMirror.isInstalled()) {
             return;
         }
@@ -582,6 +649,9 @@ public final class WindowVulkanPresenter {
         org.joml.Matrix4f mvp = new org.joml.Matrix4f();
         com.novacraftshader.core.SodiumChunkPipeline bound = null;
         for (SodiumTerrainMirror.RegionBatch batch : batches) {
+            if (batch.translucent() != translucentPhase) {
+                continue;
+            }
             GpuBuffer arena = SodiumTerrainMirror.arena(batch.bufferHandle());
             if (arena == null) {
                 continue;
@@ -766,6 +836,7 @@ public final class WindowVulkanPresenter {
         if (commands == null) {
             return "Command pool creation failed.";
         }
+        initGpuTiming(device);
 
         String renderFailure = createRenderResources(device, pixelWidth, pixelHeight);
         if (renderFailure != null) {
@@ -780,6 +851,61 @@ public final class WindowVulkanPresenter {
                 + "({}x{} pixels), full-window CAMetalLayer. The game window is "
                 + "now drawn by Vulkan.", width, height, scale, pixelWidth, pixelHeight);
         return null;
+    }
+
+    /**
+     * Timestamp queries, if the device meters them. MoltenVK reports a
+     * timestampPeriod on Apple GPUs; a zero period means unsupported, and the
+     * report then says so instead of substituting CPU time (plan honesty
+     * rule).
+     */
+    private void initGpuTiming(LogicalDevice device) {
+        org.lwjgl.vulkan.VkPhysicalDeviceProperties properties =
+                org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc();
+        try {
+            VK10.vkGetPhysicalDeviceProperties(context.selectedHandle(), properties);
+            timestampPeriodNs = properties.limits().timestampPeriod();
+            if (timestampPeriodNs <= 0) {
+                return;
+            }
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                org.lwjgl.vulkan.VkQueryPoolCreateInfo createInfo =
+                        org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
+                                .sType(VK10.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                                .queryType(VK10.VK_QUERY_TYPE_TIMESTAMP)
+                                .queryCount(QUERY_SLOTS * QUERIES_PER_SLOT);
+                LongBuffer handle = stack.mallocLong(1);
+                if (VK10.vkCreateQueryPool(context.computeDevice().device(),
+                        createInfo, null, handle) == VK10.VK_SUCCESS) {
+                    queryPool = handle.get(0);
+                }
+            }
+        } finally {
+            properties.free();
+        }
+    }
+
+    /** Read one completed slot's frame timestamps into the GPU report. */
+    private void readGpuTimings(int slot, int passCount) {
+        if (queryPool == VK10.VK_NULL_HANDLE) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            java.nio.LongBuffer results = stack.mallocLong(2);
+            int result = VK10.vkGetQueryPoolResults(
+                    context.computeDevice().device(), queryPool,
+                    slot * QUERIES_PER_SLOT, 2,
+                    results, Long.BYTES,
+                    VK10.VK_QUERY_RESULT_64_BIT);
+            if (result != VK10.VK_SUCCESS) {
+                return;
+            }
+            double ms = (results.get(1) - results.get(0))
+                    * timestampPeriodNs / 1_000_000.0;
+            java.util.Map<String, Double> gpu = new LinkedHashMap<>();
+            gpu.put("frame", Math.round(ms * 1000.0) / 1000.0);
+            lastGpuPassMs = gpu;
+        }
     }
 
     private String createRenderResources(LogicalDevice device, int width, int height) {

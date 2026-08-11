@@ -158,6 +158,7 @@ public final class NeoForgeLifecycle {
         if (SodiumTerrainMirror.isInstalled()) {
             SodiumTerrainMirror.uninstall();
         }
+        com.novacraftshader.metal.MetalBridge.close();
         VulkanContext context = vulkan;
         vulkan = null;
         if (context != null) {

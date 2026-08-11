@@ -278,6 +278,31 @@ dependencies {
 }
 tasks.named('compileJava') { dependsOn 'sodiumCompileJar' }
 
+// The Native Metal bridge (unified plan B3): a thin JNI + Objective-C++
+// dylib. Built with clang directly -- CMakeLists.txt in native/metal is the
+// canonical build description, but the dev loop only needs one compile line.
+def metalBridgeDylib = layout.buildDirectory.file('metal/libnovacraftmetal.dylib')
+tasks.register('metalBridge', Exec) {
+    group = 'build'
+    description = 'Builds the native Metal bridge dylib'
+    def javaHome = System.properties['java.home']
+    inputs.files(fileTree('native/metal'))
+    outputs.file(metalBridgeDylib)
+    doFirst { metalBridgeDylib.get().asFile.parentFile.mkdirs() }
+    commandLine 'xcrun', 'clang++', '-shared', '-fobjc-arc', '-std=c++17',
+            '-arch', 'arm64',
+            '-I', "${javaHome}/include", '-I', "${javaHome}/include/darwin",
+            '-framework', 'Metal', '-framework', 'QuartzCore',
+            '-framework', 'Foundation',
+            '-o', metalBridgeDylib.get().asFile.absolutePath,
+            'native/metal/src/bridge.mm'
+}
+tasks.matching { it.name == 'runClient' }.configureEach {
+    dependsOn 'metalBridge'
+    systemProperty 'novacraftshader.metal.bridge',
+            metalBridgeDylib.get().asFile.absolutePath
+}
+
 // The Metal plan's Phase 1 vertical slice: a real window, no OpenGL, Vulkan
 // presenting through CAMetalLayer. Needs GLFW on the classpath (Minecraft
 // normally provides it) and, on macOS, the JVM's first thread.

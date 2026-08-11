@@ -72,7 +72,7 @@ final class TestCommands {
                 "command", "teleport", "camera", "time", "weather", "freeze", "unfreeze",
                 "respawn",
                 "set-options", "set-resolution", "hide-gui", "stay-focused",
-                "set-renderer", "set-shaderpack", "metal-overlay", "window-mode",
+                "set-renderer", "set-shaderpack", "metal-overlay", "window-mode", "metal-probe",
                 "wait-frames", "wait-chunks", "wait-stable", "capture", "benchmark",
                 "compute-selftest",
                 "dump-capabilities", "dump-interop", "dump-sodium", "dump-renderpath",
@@ -121,6 +121,9 @@ final class TestCommands {
             case "set-renderer" -> setRenderer(request, timeout);
             case "metal-overlay" -> metalOverlay(request, timeout);
             case "window-mode" -> windowMode(request);
+            case "metal-probe" -> TestProtocol.Response.ok(request,
+                    "Native Metal bridge probe.",
+                    com.novacraftshader.metal.MetalBridge.probe());
             case "set-shaderpack" -> TestProtocol.Response.unsupported(request,
                     "Shader pack selection arrives with Iris compatibility in phase 5.");
 

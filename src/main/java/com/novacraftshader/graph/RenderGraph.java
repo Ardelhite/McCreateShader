@@ -35,6 +35,11 @@ public final class RenderGraph {
         void record(VkCommandBuffer commandBuffer);
     }
 
+    /** Called after each pass records; the GPU-timing hook. */
+    public interface PassHook {
+        void afterPass(int index, VkCommandBuffer commandBuffer);
+    }
+
     /** How long a pass took to record on the CPU. */
     public record PassTiming(String name, double cpuMillis) {}
 
@@ -50,14 +55,32 @@ public final class RenderGraph {
 
     /** Record every declared pass, returning what each cost on the CPU. */
     public List<PassTiming> record(VkCommandBuffer commandBuffer) {
+        return record(commandBuffer, null);
+    }
+
+    /** As above, invoking {@code hook} after each pass records. */
+    public List<PassTiming> record(VkCommandBuffer commandBuffer, PassHook hook) {
         List<PassTiming> timings = new ArrayList<>(passes.size());
-        for (Pass pass : passes) {
+        for (int i = 0; i < passes.size(); i++) {
+            Pass pass = passes.get(i);
             long started = System.nanoTime();
             pass.recorder.record(commandBuffer);
+            if (hook != null) {
+                hook.afterPass(i, commandBuffer);
+            }
             timings.add(new PassTiming(pass.name,
                     (System.nanoTime() - started) / 1_000_000.0));
         }
         return timings;
+    }
+
+    /** The declared pass names, in execution order. */
+    public List<String> passNames() {
+        List<String> names = new ArrayList<>(passes.size());
+        for (Pass pass : passes) {
+            names.add(pass.name);
+        }
+        return names;
     }
 
     public int passCount() {
