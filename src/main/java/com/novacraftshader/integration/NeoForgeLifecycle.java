@@ -41,6 +41,7 @@ public final class NeoForgeLifecycle {
     private volatile ValidationMessageCollector validation;
     private volatile TestControllerServer testController;
     private volatile VulkanBridge bridge;
+    private volatile MetalLayerBridge metalBridge;
 
     public NeoForgeLifecycle(ModContainer container) {
         this.container = container;
@@ -100,6 +101,9 @@ public final class NeoForgeLifecycle {
         // Minecraft's window belongs to OpenGL.
         bridge = new VulkanBridge(vulkan);
         bridge.register(net.neoforged.neoforge.common.NeoForge.EVENT_BUS);
+        // The successor to the CPU bridge above: same job, no host-memory copy.
+        metalBridge = new MetalLayerBridge(vulkan);
+        metalBridge.register(net.neoforged.neoforge.common.NeoForge.EVENT_BUS);
 
         // Looked at once at startup so a launch log records it, and looked at
         // again on demand by dump-sodium. Nothing is patched either way: plan
@@ -108,7 +112,8 @@ public final class NeoForgeLifecycle {
         SodiumIntegration.logSummary(SodiumIntegration.survey());
 
         testController = TestControllerServer.start(
-                run, () -> report, () -> validation, () -> vulkan, () -> bridge);
+                run, () -> report, () -> validation, () -> vulkan, () -> bridge,
+                () -> metalBridge);
     }
 
     private void shutDown() {
@@ -117,6 +122,11 @@ public final class NeoForgeLifecycle {
         bridge = null;
         if (current != null) {
             current.disable();
+        }
+        MetalLayerBridge metal = metalBridge;
+        metalBridge = null;
+        if (metal != null) {
+            metal.disable();
         }
         VulkanContext context = vulkan;
         vulkan = null;

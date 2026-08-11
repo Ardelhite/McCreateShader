@@ -187,6 +187,20 @@ public final class Swapchain implements AutoCloseable {
      * @param timeoutNanos how long to wait for one
      * @return the image index, or -1 when the swapchain needs rebuilding
      */
+    /** {@link #acquire} result: the swapchain must be rebuilt. */
+    public static final int ACQUIRE_OUT_OF_DATE = -1;
+
+    /**
+     * {@link #acquire} result: no image was free within the timeout.
+     *
+     * <p>Not a fault. Under window-server composition a presented image only
+     * returns to the pool when the compositor consumes it, once per display
+     * refresh -- so a caller rendering faster than the display sees this on
+     * most frames, and the right response is to skip presenting, not to wait.
+     * A caller that waits here is choosing to run at the refresh rate.
+     */
+    public static final int ACQUIRE_NOT_READY = -2;
+
     public int acquire(long timeoutNanos) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             IntBuffer index = stack.mallocInt(1);
@@ -194,11 +208,14 @@ public final class Swapchain implements AutoCloseable {
                     timeoutNanos, imageAvailable[frame], VK10.VK_NULL_HANDLE, index);
 
             if (result == KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR) {
-                return -1;
+                return ACQUIRE_OUT_OF_DATE;
+            }
+            if (result == VK10.VK_NOT_READY || result == VK10.VK_TIMEOUT) {
+                return ACQUIRE_NOT_READY;
             }
             if (result != VK10.VK_SUCCESS && result != KHRSwapchain.VK_SUBOPTIMAL_KHR) {
                 LOGGER.warn("vkAcquireNextImageKHR failed: {}", VulkanResult.describe(result));
-                return -1;
+                return ACQUIRE_OUT_OF_DATE;
             }
             return index.get(0);
         }

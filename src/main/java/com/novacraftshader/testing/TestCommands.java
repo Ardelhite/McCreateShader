@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.novacraftshader.compute.ComputeSelfTest;
 import com.novacraftshader.core.VulkanContext;
 import com.novacraftshader.integration.InteropCapabilities;
+import com.novacraftshader.integration.MetalLayerBridge;
 import com.novacraftshader.integration.VulkanBridge;
 import com.novacraftshader.integration.sodium.SodiumAdapters;
 import com.novacraftshader.integration.sodium.SodiumAnchor;
@@ -48,17 +49,20 @@ final class TestCommands {
     private final Supplier<ValidationMessageCollector> validationSupplier;
     private final Supplier<VulkanContext> vulkanSupplier;
     private final Supplier<VulkanBridge> bridgeSupplier;
+    private final Supplier<MetalLayerBridge> metalBridgeSupplier;
     private final ArtifactRun run;
 
     TestCommands(Supplier<CapabilityReport> reportSupplier,
                  Supplier<ValidationMessageCollector> validationSupplier,
                  Supplier<VulkanContext> vulkanSupplier,
                  Supplier<VulkanBridge> bridgeSupplier,
+                 Supplier<MetalLayerBridge> metalBridgeSupplier,
                  ArtifactRun run) {
         this.reportSupplier = reportSupplier;
         this.validationSupplier = validationSupplier;
         this.vulkanSupplier = vulkanSupplier;
         this.bridgeSupplier = bridgeSupplier;
+        this.metalBridgeSupplier = metalBridgeSupplier;
         this.run = run;
     }
 
@@ -67,7 +71,7 @@ final class TestCommands {
         return List.of("help", "wait-ready", "create-world", "load-world", "disconnect",
                 "command", "teleport", "camera", "time", "weather", "freeze", "unfreeze",
                 "set-options", "set-resolution", "hide-gui", "stay-focused",
-                "set-renderer", "set-shaderpack",
+                "set-renderer", "set-shaderpack", "metal-overlay",
                 "wait-frames", "wait-chunks", "wait-stable", "capture", "benchmark",
                 "compute-selftest",
                 "dump-capabilities", "dump-interop", "dump-sodium", "dump-renderpath",
@@ -113,6 +117,7 @@ final class TestCommands {
             case "shutdown" -> shutdown(request);
 
             case "set-renderer" -> setRenderer(request, timeout);
+            case "metal-overlay" -> metalOverlay(request, timeout);
             case "set-shaderpack" -> TestProtocol.Response.unsupported(request,
                     "Shader pack selection arrives with Iris compatibility in phase 5.");
 
@@ -210,7 +215,12 @@ final class TestCommands {
             return started;
         }
 
-        return poll(request, timeout, "world '" + world + "' to finish loading",
+        // Same generous floor as create-world. A caller-supplied budget that
+        // expires mid-load does not stop the load: the open flow keeps the
+        // session lock, and a retried load-world then collides with it
+        // (OverlappingFileLockException) and can wedge the open flow on its
+        // "Reading world data" screen until the process exits.
+        return poll(request, Math.max(timeout, 120_000), "world '" + world + "' to finish loading",
                 () -> Minecraft.getInstance().level != null
                         && Minecraft.getInstance().player != null);
     }
@@ -672,6 +682,44 @@ final class TestCommands {
         return TestProtocol.Response.ok(request,
                 (withhold ? "Withholding '" : "Handed back '") + pass + "'.",
                 RenderPath.report());
+    }
+
+    /**
+     * Present Vulkan output into a CAMetalLayer inside the game window.
+     *
+     * <p>The in-game successor to {@code set-renderer vulkan}: same image, but
+     * through Metal presentation instead of a host-memory round trip into a GL
+     * texture. {@code enable=1} attaches and starts, {@code enable=0} removes,
+     * no argument reports.
+     */
+    private TestProtocol.Response metalOverlay(TestProtocol.Request request, long timeout) {
+        MetalLayerBridge bridge = metalBridgeSupplier.get();
+        if (bridge == null) {
+            return TestProtocol.Response.error(request, "The Metal bridge has not started.");
+        }
+
+        double enable = request.number("enable", -1);
+        if (enable < 0) {
+            return TestProtocol.Response.ok(request, "Metal overlay status.", bridge.report());
+        }
+
+        if (enable == 0) {
+            TestProtocol.Response done = onClient(request, timeout, () -> {
+                bridge.disable();
+                return null;
+            });
+            return done.status() != TestProtocol.Status.OK ? done
+                    : TestProtocol.Response.ok(request, "Metal overlay removed.", bridge.report());
+        }
+
+        int width = (int) request.number("width", 480);
+        int height = (int) request.number("height", 270);
+        TestProtocol.Response done = onClient(request, timeout,
+                () -> bridge.enable(width, height));
+        return done.status() != TestProtocol.Status.OK ? done
+                : TestProtocol.Response.ok(request,
+                        "Vulkan output presenting through CAMetalLayer inside the game window.",
+                        bridge.report());
     }
 
     private TestProtocol.Response dumpCapabilities(TestProtocol.Request request) {
