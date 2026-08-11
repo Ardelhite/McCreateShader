@@ -81,6 +81,9 @@ public final class WindowVulkanPresenter {
     private GraphicsPipeline pipeline;
     private TerrainPipeline terrainPipeline;
     private TerrainPipeline translucentPipeline;
+    private com.novacraftshader.core.SodiumChunkPipeline sodiumPipeline;
+    private boolean sodiumAtlasBound;
+    private long sodiumDrawsLastFrame;
     private final java.util.EnumMap<com.novacraftshader.core.EntityPipeline.Kind,
             com.novacraftshader.core.EntityPipeline> immediatePipelines =
             new java.util.EnumMap<>(com.novacraftshader.core.EntityPipeline.Kind.class);
@@ -164,6 +167,8 @@ public final class WindowVulkanPresenter {
         report.put("surfaceSize", swapchain == null ? null
                 : swapchain.width() + "x" + swapchain.height());
         report.put("terrainDrawsLastFrame", terrainDrawsLastFrame);
+        report.put("sodiumDrawsLastFrame", sodiumDrawsLastFrame);
+        report.put("sodiumTerrain", SodiumTerrainMirror.report());
         java.util.List<com.novacraftshader.graph.RenderGraph.PassTiming> timings =
                 lastPassTimings;
         if (timings != null) {
@@ -237,6 +242,10 @@ public final class WindowVulkanPresenter {
             vertexScratch = null;
         }
         ImmediateMirror.setPipeline(null);
+        if (sodiumPipeline != null) {
+            sodiumPipeline.close();
+            sodiumPipeline = null;
+        }
         for (com.novacraftshader.core.EntityPipeline pipeline : immediatePipelines.values()) {
             pipeline.close();
         }
@@ -343,6 +352,7 @@ public final class WindowVulkanPresenter {
                 .pass("sky", commandBuffer ->
                         pipeline.draw(commandBuffer, skyVertices, SkyGrid.VERTEX_COUNT))
                 .pass("terrain", this::recordTerrain)
+                .pass("sodium-terrain", this::recordSodiumTerrain)
                 .pass("immediate", this::recordEntities)
                 .pass("frame-end", commandBuffer -> {
                     target.end(commandBuffer);
@@ -478,6 +488,50 @@ public final class WindowVulkanPresenter {
             bound.draw(commandBuffer, arena, draw.arenaOffset(), textureSet,
                     quadIndices, draw.indexCount(), entityPushScratch);
             entityDrawsLastFrame++;
+        }
+    }
+
+    /**
+     * Sodium's terrain, replayed from the mirrored region arenas as multi-draw
+     * batches. Empty unless Sodium is installed and its mixins applied.
+     */
+    private void recordSodiumTerrain(org.lwjgl.vulkan.VkCommandBuffer commandBuffer) {
+        sodiumDrawsLastFrame = 0;
+        if (sodiumPipeline == null || !SodiumTerrainMirror.isInstalled()) {
+            return;
+        }
+        java.util.List<SodiumTerrainMirror.RegionBatch> batches =
+                SodiumTerrainMirror.batches();
+        GpuBuffer quadIndices = TerrainMirror.quadIndexBuffer();
+        if (batches.isEmpty() || quadIndices == null) {
+            return;
+        }
+        GpuImage atlas = TerrainMirror.atlas();
+        if (atlas == null) {
+            return;
+        }
+        if (!sodiumAtlasBound) {
+            sodiumPipeline.bindAtlas(atlas);
+            sodiumAtlasBound = true;
+        }
+
+        org.joml.Matrix4f mvp = new org.joml.Matrix4f();
+        sodiumPipeline.bind(commandBuffer);
+        for (SodiumTerrainMirror.RegionBatch batch : batches) {
+            GpuBuffer arena = SodiumTerrainMirror.arena(batch.bufferHandle());
+            if (arena == null) {
+                continue;
+            }
+            mvp.set(CLIP_FIX).mul(batch.projection()).mul(batch.modelView());
+            mvp.get(0, entityPushScratch);
+            entityPushScratch.putFloat(64, batch.offsetX())
+                    .putFloat(68, batch.offsetY())
+                    .putFloat(72, batch.offsetZ())
+                    .putFloat(76, 0f);
+            sodiumPipeline.drawBatch(commandBuffer, arena, quadIndices,
+                    batch.indexCounts(), batch.firstIndices(), batch.baseVertices(),
+                    entityPushScratch);
+            sodiumDrawsLastFrame += batch.indexCounts().length;
         }
     }
 
@@ -675,6 +729,12 @@ public final class WindowVulkanPresenter {
         if (translucentPipeline == null) {
             return "Translucent pipeline creation failed.";
         }
+        sodiumPipeline = com.novacraftshader.core.SodiumChunkPipeline.create(
+                context, device, target, context.pipelineCacheHandle());
+        if (sodiumPipeline == null) {
+            return "Sodium chunk pipeline creation failed.";
+        }
+        sodiumAtlasBound = false;
         for (com.novacraftshader.core.EntityPipeline.Kind kind
                 : com.novacraftshader.core.EntityPipeline.Kind.values()) {
             com.novacraftshader.core.EntityPipeline created =

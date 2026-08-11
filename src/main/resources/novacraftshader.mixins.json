@@ -11,7 +11,10 @@
     "WindowMixin",
     "RenderSystemMixin",
     "VertexBufferMixin",
-    "BufferUploaderMixin"
+    "BufferUploaderMixin",
+    "SodiumChunkRendererMixin",
+    "SodiumStagingBufferMixin",
+    "SodiumCommandListMixin"
   ],
   "injectors": {
     "defaultRequire": 1

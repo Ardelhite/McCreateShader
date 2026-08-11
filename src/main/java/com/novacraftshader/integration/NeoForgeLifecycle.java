@@ -115,6 +115,7 @@ public final class NeoForgeLifecycle {
             // mirrored until its section rebuilds.
             TerrainMirror.install(vulkan);
             ImmediateMirror.install(vulkan);
+            SodiumTerrainMirror.install(vulkan);
             VulkanWindowMode.setPresenter(new WindowVulkanPresenter(vulkan));
         }
 
@@ -153,6 +154,9 @@ public final class NeoForgeLifecycle {
         }
         if (ImmediateMirror.isInstalled()) {
             ImmediateMirror.uninstall();
+        }
+        if (SodiumTerrainMirror.isInstalled()) {
+            SodiumTerrainMirror.uninstall();
         }
         VulkanContext context = vulkan;
         vulkan = null;

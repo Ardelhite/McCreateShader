@@ -230,6 +230,54 @@ tasks.matching { it.name == 'runClient' }.configureEach {
     dependsOn 'sodiumMod'
 }
 
+// The Sodium mesh-mirror mixins DO link against Sodium at compile time, unlike
+// the reflection-based version adapter above. That is consistent, not a
+// contradiction: a mixin is a bytecode patch against one anchored class
+// surface, and the mixin config plugin only lets these mixins apply when the
+// running Sodium is the anchored 0.7/0.8 line. Other versions refuse cleanly
+// (mirror off, the game keeps drawing); absence stays representable. The
+// distributed outer jar nests the real mod jar under META-INF/jarjar, so the
+// compile classpath entry is that inner jar, extracted here.
+def sodiumCompileJarFile = layout.buildDirectory.file('sodium-compile/sodium-mod.jar')
+tasks.register('sodiumCompileJar') {
+    group = 'build'
+    description = 'Extracts the inner Sodium jar for compiling the mesh-mirror mixins'
+    def version = project.findProperty('sodium_version')
+    def outer = layout.buildDirectory.file('sodium-compile/outer.jar').get().asFile
+    def inner = sodiumCompileJarFile.get().asFile
+    outputs.file(inner)
+    doLast {
+        if (inner.length() > 0) {
+            return
+        }
+        inner.parentFile.mkdirs()
+        if (outer.length() == 0) {
+            def url = "https://api.modrinth.com/maven/maven/modrinth/sodium/" +
+                    "${version}/sodium-${version}.jar"
+            logger.lifecycle("Fetching Sodium ${version} for the compile classpath")
+            new URI(url).toURL().withInputStream { input ->
+                outer.withOutputStream { output -> output << input }
+            }
+        }
+        def zip = new java.util.zip.ZipFile(outer)
+        try {
+            def entry = zip.entries().find {
+                it.name.startsWith('META-INF/jarjar/net.caffeinemc.sodium')                         && it.name.endsWith('-mod.jar')
+            }
+            if (entry == null) {
+                throw new GradleException('No nested Sodium mod jar found')
+            }
+            inner.withOutputStream { output -> output << zip.getInputStream(entry) }
+        } finally {
+            zip.close()
+        }
+    }
+}
+dependencies {
+    compileOnly files(sodiumCompileJarFile)
+}
+tasks.named('compileJava') { dependsOn 'sodiumCompileJar' }
+
 // The Metal plan's Phase 1 vertical slice: a real window, no OpenGL, Vulkan
 // presenting through CAMetalLayer. Needs GLFW on the classpath (Minecraft
 // normally provides it) and, on macOS, the JVM's first thread.

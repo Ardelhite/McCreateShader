@@ -205,5 +205,8 @@ public final class VulkanWindowMode {
         if (ImmediateMirror.isInstalled()) {
             ImmediateMirror.endFrame();
         }
+        if (SodiumTerrainMirror.isInstalled()) {
+            SodiumTerrainMirror.endFrame();
+        }
     }
 }

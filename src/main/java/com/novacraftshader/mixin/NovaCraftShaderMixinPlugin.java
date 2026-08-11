@@ -31,6 +31,7 @@ public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
     /** Read once. Mixin asks per target class and the answer cannot change. */
     private boolean interceptionEnabled;
     private boolean vulkanWindowEnabled;
+    private boolean sodiumMirrorEnabled;
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -39,6 +40,7 @@ public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
         if (interceptionEnabled || vulkanWindowEnabled) {
             RenderPath.markIntercepting();
         }
+        sodiumMirrorEnabled = vulkanWindowEnabled && anchoredSodiumPresent();
         // No logger here: this runs during class loading, before the mod's own
         // logging is set up. The state is reported by dump-renderpath instead,
         // which is where a test looks anyway.
@@ -50,6 +52,12 @@ public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
         // the terrain mirror taps) rides on the Vulkan-window property; the
         // LevelRenderer seam is shared -- suppression experiments use it alone,
         // and the window mode needs it to record the terrain pass.
+        if (mixinClassName.contains(".Sodium")) {
+            // The mesh-mirror mixins are a patch against the pinned Sodium
+            // surface. Any other version -- or no Sodium -- refuses here, and
+            // the game draws exactly as it would without them.
+            return sodiumMirrorEnabled;
+        }
         if (mixinClassName.endsWith(".WindowMixin")
                 || mixinClassName.endsWith(".RenderSystemMixin")
                 || mixinClassName.endsWith(".VertexBufferMixin")
@@ -59,6 +67,25 @@ public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
         // LevelRendererMixin casts its owner to LevelRendererAccessor, so the
         // accessor must be applied whenever the seam is.
         return interceptionEnabled || vulkanWindowEnabled;
+    }
+
+    /**
+     * Whether the loaded Sodium is the 0.7/0.8 line these mixins were built
+     * against. Metadata only -- loading Sodium classes here, during the mixin
+     * phase, would race its own transformation.
+     */
+    private static boolean anchoredSodiumPresent() {
+        try {
+            var modFile = net.neoforged.fml.loading.LoadingModList.get()
+                    .getModFileById("sodium");
+            if (modFile == null) {
+                return false;
+            }
+            String version = modFile.getMods().get(0).getVersion().toString();
+            return version.startsWith("0.7.") || version.startsWith("0.8.");
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     @Override
