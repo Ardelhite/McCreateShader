@@ -114,9 +114,9 @@ public final class NeoForgeLifecycle {
             // loads, and any mesh uploaded before installation is simply never
             // mirrored until its section rebuilds.
             if ("metal".equals(com.novacraftshader.DevMode.windowBackend())) {
-                // The native bridge's pass replay (B3): sky, Sodium terrain
-                // and the immediate passes. Only the vanilla-terrain mirror
-                // still waits for its Metal replay.
+                // The native bridge's pass replay (B3): sky, both terrain
+                // paths and the immediate passes -- the full Vulkan pass list.
+                TerrainMirror.installMetal();
                 SodiumTerrainMirror.installMetal();
                 ImmediateMirror.installMetal();
                 VulkanWindowMode.setMetalPresenter(new MetalPresenter());

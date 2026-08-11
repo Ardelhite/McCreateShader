@@ -57,6 +57,10 @@ public final class MetalPresenter {
     private int depthHeight;
     private long sodiumOpaquePipeline;
     private long sodiumTranslucentPipeline;
+    private long vanillaOpaquePipeline;
+    private long vanillaTranslucentPipeline;
+    private final int[] singleCount = new int[1];
+    private static final int[] SINGLE_ZERO = {0};
     private long depthWriteState;
     private long depthNoWriteState;
     private long atlasTexture;
@@ -131,6 +135,7 @@ public final class MetalPresenter {
         report.put("terrainBatchesLastFrame", terrainBatchesLastFrame);
         report.put("immediateDrawsLastFrame", immediateDrawsLastFrame);
         report.put("sodiumTerrain", SodiumTerrainMirror.report());
+        report.put("terrain", TerrainMirror.report());
         report.put("immediate", ImmediateMirror.report());
         report.put("surfaceSize", initialized
                 ? Math.round(layerWidth * layerScale) + "x"
@@ -143,7 +148,8 @@ public final class MetalPresenter {
     /** Release native objects. Render thread only. */
     public void close() {
         for (long handle : new long[]{depthTexture, sodiumOpaquePipeline,
-                sodiumTranslucentPipeline, depthWriteState, depthNoWriteState,
+                sodiumTranslucentPipeline, vanillaOpaquePipeline,
+                vanillaTranslucentPipeline, depthWriteState, depthNoWriteState,
                 depthDisabledState, samplerRepeat, samplerClamp,
                 atlasTexture, lightmapTexture}) {
             if (handle != 0) {
@@ -162,6 +168,8 @@ public final class MetalPresenter {
         depthTexture = 0;
         sodiumOpaquePipeline = 0;
         sodiumTranslucentPipeline = 0;
+        vanillaOpaquePipeline = 0;
+        vanillaTranslucentPipeline = 0;
         depthWriteState = 0;
         depthNoWriteState = 0;
         atlasTexture = 0;
@@ -272,8 +280,10 @@ public final class MetalPresenter {
         // translucent water can veil them, then the rest (particles, GUI).
         terrainBatchesLastFrame = 0;
         immediateDrawsLastFrame = 0;
+        encodeVanillaTerrain(context, false);
         encodeSodiumTerrain(context, false);
         encodeImmediate(context, true);
+        encodeVanillaTerrain(context, true);
         encodeSodiumTerrain(context, true);
         encodeImmediate(context, false);
         MetalBridge.endFrame(context);
@@ -333,6 +343,62 @@ public final class MetalPresenter {
             case ENTITY_TRANSLUCENT, PARTICLE -> depthNoWriteState;
             default -> depthDisabledState;
         };
+    }
+
+    /**
+     * Replay the vanilla terrain passes (solid, both cutouts, translucent)
+     * from TerrainMirror, one draw per visible section, through the same
+     * batch encode as Sodium with a single-entry draw list. Empty whenever
+     * Sodium is rendering the terrain instead.
+     */
+    private void encodeVanillaTerrain(long context, boolean translucentPhase) {
+        if (atlasTexture == 0 || lightmapTexture == 0
+                || !TerrainMirror.isMetalMode()) {
+            return;
+        }
+        java.util.List<TerrainMirror.Pass> passes = TerrainMirror.passes();
+        long quadIndices = SodiumTerrainMirror.metalQuadIndexBuffer();
+        if (passes.isEmpty() || quadIndices == 0) {
+            return;
+        }
+        long pipeline = translucentPhase ? vanillaTranslucentPipeline
+                : vanillaOpaquePipeline;
+        long depthState = translucentPhase ? depthNoWriteState : depthWriteState;
+        org.joml.Matrix4f base = new org.joml.Matrix4f();
+        org.joml.Matrix4f model = new org.joml.Matrix4f();
+        for (TerrainMirror.Pass pass : passes) {
+            if (pass.translucent() != translucentPhase) {
+                continue;
+            }
+            base.set(METAL_CLIP_FIX).mul(pass.projection()).mul(pass.view());
+            for (TerrainMirror.SectionDraw section : pass.sections()) {
+                long[] mesh = TerrainMirror.metalMesh(section.key());
+                if (mesh == null) {
+                    continue;
+                }
+                base.translate(section.offsetX(), section.offsetY(),
+                        section.offsetZ(), model);
+                model.get(0, constants);
+                constants.putFloat(64, section.offsetX())
+                        .putFloat(68, section.offsetY())
+                        .putFloat(72, section.offsetZ())
+                        .putFloat(76, 0f)
+                        .putFloat(80, pass.fogColor()[0])
+                        .putFloat(84, pass.fogColor()[1])
+                        .putFloat(88, pass.fogColor()[2])
+                        .putFloat(92, pass.fogColor()[3])
+                        .putFloat(96, pass.fogStart())
+                        .putFloat(100, pass.fogEnd())
+                        .putFloat(104, pass.fogShape())
+                        .putFloat(108, 0f);
+                singleCount[0] = (int) mesh[2];
+                MetalBridge.encodeSodiumBatch(context, pipeline, depthState,
+                        mesh[0], quadIndices, atlasTexture, lightmapTexture,
+                        MemoryUtil.memAddress(constants), 112,
+                        singleCount, SINGLE_ZERO, SINGLE_ZERO);
+                terrainBatchesLastFrame++;
+            }
+        }
     }
 
     /** Replay the mirrored Sodium batches for one phase. */
@@ -593,6 +659,11 @@ public final class MetalPresenter {
         sodiumTranslucentPipeline = MetalBridge.createSodiumPipeline(true);
         if (sodiumOpaquePipeline == 0 || sodiumTranslucentPipeline == 0) {
             return "The Metal chunk pipelines did not compile; see the log.";
+        }
+        vanillaOpaquePipeline = MetalBridge.createTerrainPipeline(false);
+        vanillaTranslucentPipeline = MetalBridge.createTerrainPipeline(true);
+        if (vanillaOpaquePipeline == 0 || vanillaTranslucentPipeline == 0) {
+            return "The Metal vanilla terrain pipelines did not compile; see the log.";
         }
         depthWriteState = MetalBridge.createDepthState(true, true);
         depthNoWriteState = MetalBridge.createDepthState(false, true);

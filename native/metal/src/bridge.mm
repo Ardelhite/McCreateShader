@@ -354,6 +354,106 @@ Java_com_novacraftshader_metal_MetalBridge_nCreateSodiumPipeline(JNIEnv *, jclas
     }
 }
 
+// Vanilla's BLOCK vertex, byte for byte (stride 32: pos@0 f32x3, color@12
+// u8x4, uv@16 f32x2, light@24 u16x2; the normal at 28 is not consumed). The
+// push data, fog and lightmap sampling match the Sodium shader exactly, so a
+// vanilla section draws through the same encode path with a one-draw batch.
+static NSString *const kVanillaTerrainShader = @"#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct BlockVertex {\n"
+        "    packed_float3 position;\n"
+        "    uchar4 color;\n"
+        "    packed_float2 uv;\n"
+        "    packed_ushort2 light;\n"
+        "};\n"
+        "struct PushData {\n"
+        "    float4x4 mvp;\n"
+        "    float4 sectionOffset;\n"
+        "    float4 fogColor;\n"
+        "    float4 fogParams;\n"
+        "};\n"
+        "struct VOut {\n"
+        "    float4 pos [[position]];\n"
+        "    float4 color;\n"
+        "    float2 uv;\n"
+        "    float fog;\n"
+        "};\n"
+        "vertex VOut block_vertex(uint vid [[vertex_id]],\n"
+        "        device const uchar *raw [[buffer(0)]],\n"
+        "        constant PushData &push [[buffer(1)]],\n"
+        "        texture2d<float> lightmap [[texture(1)]]) {\n"
+        "    device const BlockVertex *v = (device const BlockVertex *)(raw + vid * 32);\n"
+        "    float3 position = float3(v->position);\n"
+        "    VOut out;\n"
+        "    out.pos = push.mvp * float4(position, 1.0);\n"
+        "    constexpr sampler ls(filter::linear, address::clamp_to_edge);\n"
+        "    float2 lc = clamp(float2(uint2(ushort2(v->light))) / 256.0,\n"
+        "            0.03125, 0.96875);\n"
+        "    float3 light = lightmap.sample(ls, lc).rgb;\n"
+        "    out.color = float4(float3(v->color.rgb) / 255.0 * light,\n"
+        "            float(v->color.a) / 255.0);\n"
+        "    out.uv = float2(v->uv);\n"
+        "    float3 rel = position + push.sectionOffset.xyz;\n"
+        "    float dist = push.fogParams.z > 0.5\n"
+        "            ? max(length(rel.xz), abs(rel.y))\n"
+        "            : length(rel);\n"
+        "    out.fog = clamp((push.fogParams.y - dist)\n"
+        "            / (push.fogParams.y - push.fogParams.x), 0.0, 1.0);\n"
+        "    return out;\n"
+        "}\n"
+        "fragment float4 block_fragment(VOut in [[stage_in]],\n"
+        "        constant PushData &push [[buffer(1)]],\n"
+        "        texture2d<float> atlas [[texture(0)]]) {\n"
+        "    constexpr sampler atlasSampler(filter::nearest, address::repeat);\n"
+        "    float4 texel = atlas.sample(atlasSampler, in.uv);\n"
+        "    if (texel.a < 0.1) {\n"
+        "        discard_fragment();\n"
+        "    }\n"
+        "    float4 color = texel * in.color;\n"
+        "    return float4(mix(push.fogColor.rgb, color.rgb, in.fog), color.a);\n"
+        "}\n";
+
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nCreateTerrainPipeline(JNIEnv *, jclass,
+                                                                  jlong deviceHandle,
+                                                                  jboolean translucent) {
+    @autoreleasepool {
+        id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)deviceHandle;
+        NSError *error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:kVanillaTerrainShader
+                                                      options:nil
+                                                        error:&error];
+        if (library == nil) {
+            NSLog(@"novacraftmetal: vanilla terrain shader failed: %@", error);
+            return 0;
+        }
+        MTLRenderPipelineDescriptor *descriptor =
+                [[MTLRenderPipelineDescriptor alloc] init];
+        descriptor.vertexFunction = [library newFunctionWithName:@"block_vertex"];
+        descriptor.fragmentFunction = [library newFunctionWithName:@"block_fragment"];
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        if (translucent) {
+            descriptor.colorAttachments[0].blendingEnabled = YES;
+            descriptor.colorAttachments[0].sourceRGBBlendFactor =
+                    MTLBlendFactorSourceAlpha;
+            descriptor.colorAttachments[0].destinationRGBBlendFactor =
+                    MTLBlendFactorOneMinusSourceAlpha;
+            descriptor.colorAttachments[0].sourceAlphaBlendFactor =
+                    MTLBlendFactorOne;
+            descriptor.colorAttachments[0].destinationAlphaBlendFactor =
+                    MTLBlendFactorOneMinusSourceAlpha;
+        }
+        id<MTLRenderPipelineState> state =
+                [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        if (state == nil) {
+            NSLog(@"novacraftmetal: vanilla terrain pipeline failed: %@", error);
+            return 0;
+        }
+        return (jlong)(__bridge_retained void *)state;
+    }
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_novacraftshader_metal_MetalBridge_nCreateDepthState(JNIEnv *, jclass,
                                                              jlong deviceHandle,

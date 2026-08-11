@@ -98,6 +98,13 @@ public final class TerrainMirror {
     private static DeviceMemory allocator;
     private static CommandPool commands;
 
+    // ---- Metal backend state (B3): mesh bytes in shared MTLBuffers, keyed
+    // the same way. The presenter reads {buffer, vertexCount, indexCount}.
+    private static boolean metalMode;
+    private static final Map<VertexBuffer, long[]> metalMeshes = new IdentityHashMap<>();
+    /** Retired {handle, framesLeft}, released through MetalBridge. */
+    private static final ArrayDeque<long[]> metalRetired = new ArrayDeque<>();
+
     private static final Map<VertexBuffer, Mesh> meshes = new IdentityHashMap<>();
     private static final ArrayDeque<Retired> retired = new ArrayDeque<>();
     private static final Map<String, Pass> currentPasses = new java.util.HashMap<>();
@@ -131,9 +138,26 @@ public final class TerrainMirror {
         }
     }
 
+    /** Mirror into shared MTLBuffers instead of Vulkan memory. Render thread. */
+    public static void installMetal() {
+        metalMode = true;
+    }
+
+    public static boolean isMetalMode() {
+        return metalMode;
+    }
+
     /** Release everything. Call after the presenter's device wait. */
     public static void uninstall() {
         currentPasses.clear();
+        for (long[] mesh : metalMeshes.values()) {
+            com.novacraftshader.metal.MetalBridge.release(mesh[0]);
+        }
+        metalMeshes.clear();
+        while (!metalRetired.isEmpty()) {
+            com.novacraftshader.metal.MetalBridge.release(metalRetired.pollFirst()[0]);
+        }
+        metalMode = false;
         for (Mesh mesh : meshes.values()) {
             mesh.vertices().close();
         }
@@ -182,14 +206,14 @@ public final class TerrainMirror {
     }
 
     public static boolean isInstalled() {
-        return allocator != null;
+        return allocator != null || metalMode;
     }
 
     // ---- called from the mixins ----
 
     /** A mesh is being uploaded to GL; mirror it if it is terrain. */
     public static void captureMesh(VertexBuffer key, MeshData mesh) {
-        if (allocator == null) {
+        if (allocator == null && !metalMode) {
             return;
         }
         MeshData.DrawState state = mesh.drawState();
@@ -202,6 +226,23 @@ public final class TerrainMirror {
 
         ByteBuffer bytes = mesh.vertexBuffer();
         int byteCount = bytes.remaining();
+        if (metalMode) {
+            long buffer = com.novacraftshader.metal.MetalBridge
+                    .createSharedBuffer(byteCount);
+            if (buffer == 0) {
+                return;
+            }
+            MemoryUtil.memCopy(MemoryUtil.memAddress(bytes),
+                    com.novacraftshader.metal.MetalBridge.bufferContents(buffer),
+                    byteCount);
+            int metalVertexCount = state.vertexCount();
+            metalMeshes.put(key, new long[]{buffer, metalVertexCount,
+                    metalVertexCount / 4 * 6});
+            meshesMirrored++;
+            meshBytesMirrored += byteCount;
+            SodiumTerrainMirror.ensureMetalQuadCapacity(metalVertexCount / 4);
+            return;
+        }
         LogicalDevice device = context.computeDevice();
         GpuBuffer buffer = GpuBuffer.create(device, allocator, byteCount,
                 VK10.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, DeviceMemory.Use.HOST_UPLOAD);
@@ -227,13 +268,17 @@ public final class TerrainMirror {
         if (mesh != null) {
             retired.addLast(new Retired(mesh.vertices(), RETIRE_FRAMES));
         }
+        long[] metalMesh = metalMeshes.remove(key);
+        if (metalMesh != null) {
+            metalRetired.addLast(new long[]{metalMesh[0], RETIRE_FRAMES});
+        }
     }
 
     /** A terrain pass is being drawn; record it if it is one of ours. */
     public static void captureSolidPass(RenderType type, double cameraX, double cameraY,
                                         double cameraZ, Matrix4f view, Matrix4f projection,
                                         Iterable<SectionRenderDispatcher.RenderSection> visible) {
-        if (allocator == null) {
+        if (allocator == null && !metalMode) {
             return;
         }
         String name = passName(type);
@@ -308,6 +353,11 @@ public final class TerrainMirror {
         return meshes.get(key);
     }
 
+    /** The Metal mirror of a section as {buffer, vertexCount, indexCount}. */
+    public static long[] metalMesh(VertexBuffer key) {
+        return metalMeshes.get(key);
+    }
+
     public static GpuBuffer quadIndexBuffer() {
         return quadIndices;
     }
@@ -346,8 +396,9 @@ public final class TerrainMirror {
             refreshAtlas();
         }
         // 16x16 and changing every tick (time of day, gamma, night vision):
-        // refresh every frame, it costs a kilobyte.
-        if (lightmapGlId != 0) {
+        // refresh every frame, it costs a kilobyte. Vulkan only -- the Metal
+        // presenter reads the GL name itself and owns its own upload.
+        if (lightmapGlId != 0 && allocator != null) {
             refreshLightmap();
         }
         int pending = retired.size();
@@ -357,6 +408,16 @@ public final class TerrainMirror {
                 entry.buffer().close();
             } else {
                 retired.addLast(new Retired(entry.buffer(), entry.framesLeft() - 1));
+            }
+        }
+        int pendingMetal = metalRetired.size();
+        for (int i = 0; i < pendingMetal; i++) {
+            long[] entry = metalRetired.pollFirst();
+            if (entry[1] <= 1) {
+                com.novacraftshader.metal.MetalBridge.release(entry[0]);
+            } else {
+                entry[1]--;
+                metalRetired.addLast(entry);
             }
         }
     }

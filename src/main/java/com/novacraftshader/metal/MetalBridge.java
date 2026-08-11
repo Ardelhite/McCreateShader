@@ -48,6 +48,7 @@ public final class MetalBridge {
     static native void nTextureUpload(long texture, int width, int height,
                                       long dataAddress);
     static native long nCreateSodiumPipeline(long device, boolean translucent);
+    static native long nCreateTerrainPipeline(long device, boolean translucent);
     static native long nCreateImmediatePipeline(long device, int kind);
     static native long nCreateSamplerState(long device, boolean clamp);
     static native long nCreateDepthState(long device, boolean writeDepth,
@@ -166,6 +167,11 @@ public final class MetalBridge {
 
     public static long createSodiumPipeline(boolean translucent) {
         return ensureLoaded() ? nCreateSodiumPipeline(device, translucent) : 0;
+    }
+
+    /** The vanilla BLOCK-format terrain pipeline. */
+    public static long createTerrainPipeline(boolean translucent) {
+        return ensureLoaded() ? nCreateTerrainPipeline(device, translucent) : 0;
     }
 
     public static long createDepthState(boolean writeDepth, boolean testDepth) {
