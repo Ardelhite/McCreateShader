@@ -113,10 +113,17 @@ public final class NeoForgeLifecycle {
             // The mirror first: chunk meshes start flowing the moment a world
             // loads, and any mesh uploaded before installation is simply never
             // mirrored until its section rebuilds.
-            TerrainMirror.install(vulkan);
-            ImmediateMirror.install(vulkan);
-            SodiumTerrainMirror.install(vulkan);
-            VulkanWindowMode.setPresenter(new WindowVulkanPresenter(vulkan));
+            if ("metal".equals(com.novacraftshader.DevMode.windowBackend())) {
+                // The native bridge's pass replay (B3). Only the sky slice so
+                // far; the mirrors stay uninstalled since nothing replays them
+                // on this backend yet.
+                VulkanWindowMode.setMetalPresenter(new MetalPresenter());
+            } else {
+                TerrainMirror.install(vulkan);
+                ImmediateMirror.install(vulkan);
+                SodiumTerrainMirror.install(vulkan);
+                VulkanWindowMode.setPresenter(new WindowVulkanPresenter(vulkan));
+            }
         }
 
         // Looked at once at startup so a launch log records it, and looked at
@@ -146,6 +153,11 @@ public final class NeoForgeLifecycle {
         VulkanWindowMode.setPresenter(null);
         if (presenter != null) {
             presenter.close();
+        }
+        MetalPresenter nativePresenter = VulkanWindowMode.metalPresenter();
+        VulkanWindowMode.setMetalPresenter(null);
+        if (nativePresenter != null) {
+            nativePresenter.close();
         }
         if (TerrainMirror.isInstalled()) {
             // After the presenter's device wait, so nothing still reads the

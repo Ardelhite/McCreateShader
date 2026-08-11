@@ -71,6 +71,10 @@ neoForge {
             // Pretend Vulkan is missing, to exercise degradation paths.
             systemProperty 'novacraftshader.forceUnavailable',
                     project.findProperty('force_unavailable') == 'true' ? 'true' : 'false'
+            // Which backend draws the swapped window: vulkan (default) or
+            // metal (the native bridge's pass replay). -Pwindow_backend=metal
+            systemProperty 'novacraftshader.window.backend',
+                    project.findProperty('window_backend') ?: 'vulkan'
         }
     }
 

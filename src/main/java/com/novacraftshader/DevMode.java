@@ -96,6 +96,18 @@ public final class DevMode {
     }
 
     /**
+     * Which backend draws the swapped window: "vulkan" (default) or "metal".
+     *
+     * <p>The Metal value selects the native bridge's pass replay -- currently
+     * the sky slice -- in place of the MoltenVK presenter. Same launch-time
+     * nature as the window swap itself.
+     */
+    public static String windowBackend() {
+        String raw = System.getProperty("novacraftshader.window.backend");
+        return "metal".equalsIgnoreCase(raw) ? "metal" : "vulkan";
+    }
+
+    /**
      * Whether the TestController should start.
      *
      * <p>On in a dev run, since driving the game from CI is the point of having

@@ -741,9 +741,16 @@ final class TestCommands {
         report.put("flips", com.novacraftshader.integration.VulkanWindowMode.flipCount());
         report.put("vsyncRequested",
                 com.novacraftshader.integration.VulkanWindowMode.isVsyncRequested());
-        com.novacraftshader.integration.WindowVulkanPresenter presenter =
-                com.novacraftshader.integration.VulkanWindowMode.presenter();
-        report.put("presenter", presenter == null ? null : presenter.report());
+        report.put("backend", com.novacraftshader.DevMode.windowBackend());
+        com.novacraftshader.integration.MetalPresenter metal =
+                com.novacraftshader.integration.VulkanWindowMode.metalPresenter();
+        if (metal != null) {
+            report.put("presenter", metal.report());
+        } else {
+            com.novacraftshader.integration.WindowVulkanPresenter presenter =
+                    com.novacraftshader.integration.VulkanWindowMode.presenter();
+            report.put("presenter", presenter == null ? null : presenter.report());
+        }
         return TestProtocol.Response.ok(request, "Vulkan window mode status.", report);
     }
 

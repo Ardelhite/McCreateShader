@@ -42,6 +42,7 @@ public final class VulkanWindowMode {
     private static long visibleWindow;
     private static volatile boolean vsyncRequested;
     private static volatile WindowVulkanPresenter presenter;
+    private static volatile MetalPresenter metalPresenter;
     private static long flips;
 
     private VulkanWindowMode() {}
@@ -122,6 +123,14 @@ public final class VulkanWindowMode {
         presenter = value;
     }
 
+    public static MetalPresenter metalPresenter() {
+        return metalPresenter;
+    }
+
+    public static void setMetalPresenter(MetalPresenter value) {
+        metalPresenter = value;
+    }
+
     /**
      * Stand-in for the {@code glfwMakeContextCurrent} the Window constructor
      * would have made against the visible window, which has no context to make
@@ -192,9 +201,14 @@ public final class VulkanWindowMode {
         if (shadowWindow != 0) {
             GLFW.glfwSwapBuffers(shadowWindow);
         }
-        WindowVulkanPresenter current = presenter;
-        if (current != null) {
-            current.frame();
+        MetalPresenter metal = metalPresenter;
+        if (metal != null) {
+            metal.frame();
+        } else {
+            WindowVulkanPresenter current = presenter;
+            if (current != null) {
+                current.frame();
+            }
         }
         // Frame boundary for the mirrors, presented or skipped alike:
         // immediate draws must not accumulate across skipped frames, and the

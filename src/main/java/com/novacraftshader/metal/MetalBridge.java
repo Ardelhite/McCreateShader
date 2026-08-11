@@ -35,6 +35,12 @@ public final class MetalBridge {
     private static native boolean nProbeSubmit(long queue);
     private static native boolean nSupportsFamilyApple7(long device);
     private static native void nRelease(long handle);
+    private static native long nCreateSkyPipeline(long device);
+    private static native long nCreateSharedBuffer(long device, long bytes);
+    private static native long nBufferContents(long buffer);
+    private static native boolean nEncodeSkyFrame(long queue, long layer,
+                                                  long pipeline, long buffer,
+                                                  int vertexCount);
 
     /** Load the dylib and bring up device + queue. Idempotent. */
     public static synchronized boolean ensureLoaded() {
@@ -84,6 +90,40 @@ public final class MetalBridge {
             report.put("submitProbe", nProbeSubmit(queue));
         }
         return report;
+    }
+
+    /** The retained MTLDevice handle, for layer.device assignment. */
+    public static synchronized long deviceHandle() {
+        return ensureLoaded() ? device : 0;
+    }
+
+    /** The sky render pipeline state, created on first use. 0 on failure. */
+    public static synchronized long skyPipeline() {
+        if (!ensureLoaded()) {
+            return 0;
+        }
+        return nCreateSkyPipeline(device);
+    }
+
+    /** A shared-storage MTLBuffer; write through {@link #bufferContents}. */
+    public static synchronized long createSharedBuffer(long bytes) {
+        return ensureLoaded() ? nCreateSharedBuffer(device, bytes) : 0;
+    }
+
+    /** The CPU address of a shared buffer's contents. */
+    public static long bufferContents(long buffer) {
+        return nBufferContents(buffer);
+    }
+
+    /** Encode and present one sky frame. False = no drawable this instant. */
+    public static boolean encodeSkyFrame(long layer, long pipeline, long buffer,
+                                         int vertexCount) {
+        return nEncodeSkyFrame(queue, layer, pipeline, buffer, vertexCount);
+    }
+
+    /** Release a native handle obtained from this bridge. Render thread. */
+    public static void release(long handle) {
+        nRelease(handle);
     }
 
     /** Release native objects. Render thread. */
