@@ -78,6 +78,7 @@ public final class TerrainMirror {
 
     /** One recorded terrain pass of the current frame. */
     record Pass(String name, boolean translucent, Matrix4f view, Matrix4f projection,
+                float[] fogColor, float fogStart, float fogEnd, float fogShape,
                 List<SectionDraw> sections) {}
 
     /**
@@ -264,8 +265,12 @@ public final class TerrainMirror {
             // for this pass so nearer water blends over farther water.
             java.util.Collections.reverse(sections);
         }
+        float[] fogColor = RenderSystem.getShaderFogColor();
         currentPasses.put(name, new Pass(name, translucent,
-                new Matrix4f(view), new Matrix4f(projection), sections));
+                new Matrix4f(view), new Matrix4f(projection),
+                fogColor.clone(), RenderSystem.getShaderFogStart(),
+                RenderSystem.getShaderFogEnd(),
+                RenderSystem.getShaderFogShape().getIndex(), sections));
     }
 
     private static String passName(RenderType type) {

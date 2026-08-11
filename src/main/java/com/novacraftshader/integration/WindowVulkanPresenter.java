@@ -89,6 +89,7 @@ public final class WindowVulkanPresenter {
             com.novacraftshader.core.EntityPipeline> immediatePipelines =
             new java.util.EnumMap<>(com.novacraftshader.core.EntityPipeline.Kind.class);
     private ByteBuffer entityPushScratch;
+    private ByteBuffer sodiumPushScratch;
     private long entityDrawsLastFrame;
     private boolean atlasBound;
     private GpuBuffer[] vertexSlots;
@@ -213,6 +214,10 @@ public final class WindowVulkanPresenter {
         if (entityPushScratch != null) {
             MemoryUtil.memFree(entityPushScratch);
             entityPushScratch = null;
+        }
+        if (sodiumPushScratch != null) {
+            MemoryUtil.memFree(sodiumPushScratch);
+            sodiumPushScratch = null;
         }
         if (commands != null) {
             commands.close();
@@ -469,6 +474,18 @@ public final class WindowVulkanPresenter {
                 base.translate(section.offsetX(), section.offsetY(), section.offsetZ(),
                         model);
                 model.get(0, pushScratch);
+                pushScratch.putFloat(64, section.offsetX())
+                        .putFloat(68, section.offsetY())
+                        .putFloat(72, section.offsetZ())
+                        .putFloat(76, 0f)
+                        .putFloat(80, pass.fogColor()[0])
+                        .putFloat(84, pass.fogColor()[1])
+                        .putFloat(88, pass.fogColor()[2])
+                        .putFloat(92, pass.fogColor()[3])
+                        .putFloat(96, pass.fogStart())
+                        .putFloat(100, pass.fogEnd())
+                        .putFloat(104, pass.fogShape())
+                        .putFloat(108, 0f);
                 active.draw(commandBuffer, mesh.vertices(), quadIndices,
                         mesh.indexCount(), pushScratch);
                 terrainDrawsLastFrame++;
@@ -574,14 +591,22 @@ public final class WindowVulkanPresenter {
                 bound = wanted;
             }
             mvp.set(CLIP_FIX).mul(batch.projection()).mul(batch.modelView());
-            mvp.get(0, entityPushScratch);
-            entityPushScratch.putFloat(64, batch.offsetX())
+            mvp.get(0, sodiumPushScratch);
+            sodiumPushScratch.putFloat(64, batch.offsetX())
                     .putFloat(68, batch.offsetY())
                     .putFloat(72, batch.offsetZ())
-                    .putFloat(76, 0f);
+                    .putFloat(76, 0f)
+                    .putFloat(80, batch.fogColor()[0])
+                    .putFloat(84, batch.fogColor()[1])
+                    .putFloat(88, batch.fogColor()[2])
+                    .putFloat(92, batch.fogColor()[3])
+                    .putFloat(96, batch.fogStart())
+                    .putFloat(100, batch.fogEnd())
+                    .putFloat(104, batch.fogShape())
+                    .putFloat(108, 0f);
             wanted.drawBatch(commandBuffer, arena, indices,
                     batch.indexCounts(), batch.firstIndices(), batch.baseVertices(),
-                    entityPushScratch);
+                    sodiumPushScratch);
             sodiumDrawsLastFrame += batch.indexCounts().length;
         }
     }
@@ -823,6 +848,10 @@ public final class WindowVulkanPresenter {
         vertexScratch = MemoryUtil.memAlloc(vertexBytes);
         if (pushScratch == null) {
             pushScratch = MemoryUtil.memAlloc(TerrainPipeline.PUSH_CONSTANT_BYTES);
+        }
+        if (sodiumPushScratch == null) {
+            sodiumPushScratch = MemoryUtil.memAlloc(
+                    com.novacraftshader.core.SodiumChunkPipeline.PUSH_CONSTANT_BYTES);
         }
         return null;
     }

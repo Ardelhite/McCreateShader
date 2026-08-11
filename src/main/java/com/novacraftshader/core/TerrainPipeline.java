@@ -68,14 +68,17 @@ public final class TerrainPipeline implements AutoCloseable {
     /** DefaultVertexFormat.BLOCK: 12 pos + 4 colour + 8 uv + 4 light + 3 normal + 1 pad. */
     public static final int VERTEX_STRIDE = 32;
 
-    /** One mat4, column-major, as JOML writes it. */
-    public static final int PUSH_CONSTANT_BYTES = 64;
+    /** mat4 MVP + vec4 camera-relative section offset + fog colour + params. */
+    public static final int PUSH_CONSTANT_BYTES = 112;
 
     private static final String VERTEX_SHADER = """
             #version 450
 
             layout(push_constant) uniform PushData {
                 mat4 mvp;
+                vec4 sectionOffset;
+                vec4 fogColor;
+                vec4 fogParams; // start, end, shape, unused
             } push;
 
             layout(binding = 1) uniform sampler2D lightmapSampler;
@@ -87,6 +90,7 @@ public final class TerrainPipeline implements AutoCloseable {
 
             layout(location = 0) out vec4 fragColor;
             layout(location = 1) out vec2 fragUv;
+            layout(location = 2) out float fogFactor;
 
             void main() {
                 gl_Position = push.mvp * vec4(inPosition, 1.0);
@@ -96,16 +100,32 @@ public final class TerrainPipeline implements AutoCloseable {
                 vec3 light = texture(lightmapSampler, lightCoord).rgb;
                 fragColor = vec4(inColor.rgb * light, inColor.a);
                 fragUv = inUv;
+
+                // Linear distance fog, sphere or cylinder shaped like vanilla.
+                vec3 rel = inPosition + push.sectionOffset.xyz;
+                float dist = push.fogParams.z > 0.5
+                        ? max(length(rel.xz), abs(rel.y))
+                        : length(rel);
+                fogFactor = clamp((push.fogParams.y - dist)
+                        / (push.fogParams.y - push.fogParams.x), 0.0, 1.0);
             }
             """;
 
     private static final String FRAGMENT_SHADER = """
             #version 450
 
+            layout(push_constant) uniform PushData {
+                mat4 mvp;
+                vec4 sectionOffset;
+                vec4 fogColor;
+                vec4 fogParams;
+            } push;
+
             layout(binding = 0) uniform sampler2D atlasSampler;
 
             layout(location = 0) in vec4 fragColor;
             layout(location = 1) in vec2 fragUv;
+            layout(location = 2) in float fogFactor;
 
             layout(location = 0) out vec4 outColor;
 
@@ -117,7 +137,9 @@ public final class TerrainPipeline implements AutoCloseable {
                 if (texel.a < 0.1) {
                     discard;
                 }
-                outColor = texel * fragColor;
+                vec4 color = texel * fragColor;
+                outColor = vec4(mix(push.fogColor.rgb, color.rgb, fogFactor),
+                        color.a);
             }
             """;
 
@@ -279,7 +301,8 @@ public final class TerrainPipeline implements AutoCloseable {
 
             VkPushConstantRange.Buffer pushRange = VkPushConstantRange.calloc(1, stack);
             pushRange.get(0)
-                    .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT)
+                    .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT
+                            | VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
                     .offset(0)
                     .size(PUSH_CONSTANT_BYTES);
             VkPipelineLayoutCreateInfo layoutInfo = VkPipelineLayoutCreateInfo.calloc(stack)
@@ -364,7 +387,8 @@ public final class TerrainPipeline implements AutoCloseable {
     public void draw(VkCommandBuffer commandBuffer, GpuBuffer vertices,
                      GpuBuffer quadIndices, int indexCount, ByteBuffer pushConstants) {
         VK10.vkCmdPushConstants(commandBuffer, layout,
-                VK10.VK_SHADER_STAGE_VERTEX_BIT, 0, pushConstants);
+                VK10.VK_SHADER_STAGE_VERTEX_BIT | VK10.VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, pushConstants);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VK10.vkCmdBindVertexBuffers(commandBuffer, 0,
                     stack.longs(vertices.handle()), stack.longs(0));

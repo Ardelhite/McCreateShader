@@ -45,7 +45,11 @@ public abstract class SodiumChunkRendererMixin {
         SodiumTerrainMirror.beginPass(
                 new Matrix4f(matrices.modelView()),
                 new Matrix4f(matrices.projection()),
-                renderPass.isTranslucent());
+                renderPass.isTranslucent(),
+                com.mojang.blaze3d.systems.RenderSystem.getShaderFogColor(),
+                com.mojang.blaze3d.systems.RenderSystem.getShaderFogStart(),
+                com.mojang.blaze3d.systems.RenderSystem.getShaderFogEnd(),
+                com.mojang.blaze3d.systems.RenderSystem.getShaderFogShape().getIndex());
     }
 
     @Inject(method = "setModelMatrixUniforms", at = @At("HEAD"), remap = false)

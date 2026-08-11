@@ -59,8 +59,8 @@ public final class SodiumChunkPipeline implements AutoCloseable {
     /** CompactChunkVertex.STRIDE. */
     public static final int VERTEX_STRIDE = 20;
 
-    /** mat4 MVP + vec4 region offset. */
-    public static final int PUSH_CONSTANT_BYTES = 80;
+    /** mat4 MVP + region offset + fog colour + fog params. */
+    public static final int PUSH_CONSTANT_BYTES = 112;
 
     private static final String VERTEX_SHADER = """
             #version 450
@@ -68,6 +68,8 @@ public final class SodiumChunkPipeline implements AutoCloseable {
             layout(push_constant) uniform PushData {
                 mat4 mvp;
                 vec4 regionOffset;
+                vec4 fogColor;
+                vec4 fogParams; // start, end, shape, unused
             } push;
 
             layout(binding = 1) uniform sampler2D lightmapSampler;
@@ -79,6 +81,7 @@ public final class SodiumChunkPipeline implements AutoCloseable {
 
             layout(location = 0) out vec4 fragColor;
             layout(location = 1) out vec2 fragUv;
+            layout(location = 2) out float fogFactor;
 
             void main() {
                 // Sodium's 20-bit interleaved position decode.
@@ -99,16 +102,30 @@ public final class SodiumChunkPipeline implements AutoCloseable {
                 vec3 light = texture(lightmapSampler, lightCoord).rgb;
                 fragColor = vec4(inColor.rgb * light, inColor.a);
                 fragUv = vec2(inTexCoord & uvec2(0x7FFFu)) / 32768.0;
+
+                float dist = push.fogParams.z > 0.5
+                        ? max(length(position.xz), abs(position.y))
+                        : length(position);
+                fogFactor = clamp((push.fogParams.y - dist)
+                        / (push.fogParams.y - push.fogParams.x), 0.0, 1.0);
             }
             """;
 
     private static final String FRAGMENT_SHADER = """
             #version 450
 
+            layout(push_constant) uniform PushData {
+                mat4 mvp;
+                vec4 regionOffset;
+                vec4 fogColor;
+                vec4 fogParams;
+            } push;
+
             layout(binding = 0) uniform sampler2D atlasSampler;
 
             layout(location = 0) in vec4 fragColor;
             layout(location = 1) in vec2 fragUv;
+            layout(location = 2) in float fogFactor;
 
             layout(location = 0) out vec4 outColor;
 
@@ -118,7 +135,9 @@ public final class SodiumChunkPipeline implements AutoCloseable {
                 if (texel.a < 0.1) {
                     discard;
                 }
-                outColor = texel * fragColor;
+                vec4 color = texel * fragColor;
+                outColor = vec4(mix(push.fogColor.rgb, color.rgb, fogFactor),
+                        color.a);
             }
             """;
 
@@ -253,7 +272,9 @@ public final class SodiumChunkPipeline implements AutoCloseable {
             long lightmapSampler = handle.get(0);
 
             VkPushConstantRange.Buffer pushRange = VkPushConstantRange.calloc(1, stack);
-            pushRange.get(0).stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT)
+            pushRange.get(0)
+                    .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT
+                            | VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
                     .offset(0).size(PUSH_CONSTANT_BYTES);
             VkPipelineLayoutCreateInfo layoutInfo = VkPipelineLayoutCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
@@ -321,7 +342,8 @@ public final class SodiumChunkPipeline implements AutoCloseable {
                     stack.longs(arena.handle()), stack.longs(0));
         }
         VK10.vkCmdPushConstants(commandBuffer, layout,
-                VK10.VK_SHADER_STAGE_VERTEX_BIT, 0, pushConstants);
+                VK10.VK_SHADER_STAGE_VERTEX_BIT | VK10.VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, pushConstants);
         VK10.vkCmdBindIndexBuffer(commandBuffer, quadIndices.handle(), 0,
                 VK10.VK_INDEX_TYPE_UINT32);
         for (int i = 0; i < indexCounts.length; i++) {

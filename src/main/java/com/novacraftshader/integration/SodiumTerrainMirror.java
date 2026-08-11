@@ -55,6 +55,7 @@ public final class SodiumTerrainMirror {
     record RegionBatch(int bufferHandle, int indexBufferHandle, boolean translucent,
                        float offsetX, float offsetY, float offsetZ,
                        Matrix4f modelView, Matrix4f projection,
+                       float[] fogColor, float fogStart, float fogEnd, float fogShape,
                        int[] indexCounts, int[] firstIndices, int[] baseVertices) {}
 
     private record Retired(GpuBuffer buffer, int framesLeft) {}
@@ -74,6 +75,10 @@ public final class SodiumTerrainMirror {
     private static Matrix4f passModelView;
     private static Matrix4f passProjection;
     private static boolean passTranslucent;
+    private static float[] passFogColor = {0f, 0f, 0f, 0f};
+    private static float passFogStart;
+    private static float passFogEnd = 1e9f;
+    private static float passFogShape;
     private static float regionOffsetX;
     private static float regionOffsetY;
     private static float regionOffsetZ;
@@ -180,10 +185,18 @@ public final class SodiumTerrainMirror {
 
     /** A terrain pass is starting; remember its matrices and kind. */
     public static void beginPass(Matrix4f modelView, Matrix4f projection,
-                                 boolean translucent) {
+                                 boolean translucent,
+                                 float[] fogColor, float fogStart, float fogEnd,
+                                 float fogShape) {
         passModelView = modelView;
         passProjection = projection;
         passTranslucent = translucent;
+        // Clone here: the caller may hand over RenderSystem's live array, and
+        // array clone() inside a mixin body trips the mixin transformer.
+        passFogColor = fogColor.clone();
+        passFogStart = fogStart;
+        passFogEnd = fogEnd;
+        passFogShape = fogShape;
     }
 
     /** The next batch will draw this region at this camera-relative offset. */
@@ -233,6 +246,7 @@ public final class SodiumTerrainMirror {
         batches.add(new RegionBatch(regionBufferHandle, regionIndexBufferHandle,
                 passTranslucent, regionOffsetX, regionOffsetY, regionOffsetZ,
                 new Matrix4f(passModelView), new Matrix4f(passProjection),
+                passFogColor, passFogStart, passFogEnd, passFogShape,
                 counts, firstIndices, baseVertices));
     }
 
