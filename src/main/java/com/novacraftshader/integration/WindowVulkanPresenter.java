@@ -106,6 +106,8 @@ public final class WindowVulkanPresenter {
             0f, 0f, 0.5f, 1f);
 
     private long terrainDrawsLastFrame;
+    private volatile java.util.List<com.novacraftshader.graph.RenderGraph.PassTiming>
+            lastPassTimings;
 
     private final ArrayDeque<CommandPool.Submission> inFlight = new ArrayDeque<>();
     private int consecutiveFailures;
@@ -162,6 +164,16 @@ public final class WindowVulkanPresenter {
         report.put("surfaceSize", swapchain == null ? null
                 : swapchain.width() + "x" + swapchain.height());
         report.put("terrainDrawsLastFrame", terrainDrawsLastFrame);
+        java.util.List<com.novacraftshader.graph.RenderGraph.PassTiming> timings =
+                lastPassTimings;
+        if (timings != null) {
+            Map<String, Object> passes = new LinkedHashMap<>();
+            for (com.novacraftshader.graph.RenderGraph.PassTiming timing : timings) {
+                passes.put(timing.name(),
+                        Math.round(timing.cpuMillis() * 1000.0) / 1000.0);
+            }
+            report.put("passRecordMs", passes);
+        }
         report.put("entityDrawsLastFrame", entityDrawsLastFrame);
         report.put("terrain", TerrainMirror.report());
         report.put("immediate", ImmediateMirror.report());
@@ -306,51 +318,61 @@ public final class WindowVulkanPresenter {
         }
         GpuBuffer skyVertices = vertexSlots[imageIndex];
 
-        CommandPool.Submission submission = commands.submitAsync(commandBuffer -> {
-            // WAR fences against the previous frame; see MetalLayerBridge for
-            // why the colour transition is recorded here with real stages.
-            target.color().transition(commandBuffer,
-                    VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK10.VK_ACCESS_TRANSFER_READ_BIT,
-                    VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-            VK10.vkCmdPipelineBarrier(commandBuffer,
-                    VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-                            | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                    VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-                            | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                    0, null, null, null);
+        // The frame as a declared pass list; see RenderGraph for what this
+        // buys now and what it is growing into.
+        com.novacraftshader.graph.RenderGraph graph =
+                new com.novacraftshader.graph.RenderGraph()
+                .pass("frame-begin", commandBuffer -> {
+                    // WAR fences against the previous frame; see
+                    // MetalLayerBridge for why the colour transition is
+                    // recorded here with real stages.
+                    target.color().transition(commandBuffer,
+                            VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                            VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                            VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+                    VK10.vkCmdPipelineBarrier(commandBuffer,
+                            VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                                    | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                            VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                                    | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                            0, null, null, null);
+                    target.begin(commandBuffer);
+                })
+                .pass("sky", commandBuffer ->
+                        pipeline.draw(commandBuffer, skyVertices, SkyGrid.VERTEX_COUNT))
+                .pass("terrain", this::recordTerrain)
+                .pass("immediate", this::recordEntities)
+                .pass("frame-end", commandBuffer -> {
+                    target.end(commandBuffer);
+                    target.color().transition(commandBuffer,
+                            VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                            VK10.VK_ACCESS_TRANSFER_READ_BIT);
+                })
+                .pass("present-blit", commandBuffer -> {
+                    MetalLayerBridge.transition(commandBuffer, swapchain.image(imageIndex),
+                            VK10.VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            0, VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
+                    blitToSwapchain(commandBuffer, imageIndex);
+                    MetalLayerBridge.transition(commandBuffer, swapchain.image(imageIndex),
+                            VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+                });
 
-            target.begin(commandBuffer);
-            pipeline.draw(commandBuffer, skyVertices, SkyGrid.VERTEX_COUNT);
-            recordTerrain(commandBuffer);
-            recordEntities(commandBuffer);
-            target.end(commandBuffer);
-
-            target.color().transition(commandBuffer,
-                    VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK10.VK_ACCESS_TRANSFER_READ_BIT);
-
-            MetalLayerBridge.transition(commandBuffer, swapchain.image(imageIndex),
-                    VK10.VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    0, VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
-
-            blitToSwapchain(commandBuffer, imageIndex);
-
-            MetalLayerBridge.transition(commandBuffer, swapchain.image(imageIndex),
-                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, 0);
-        }, swapchain.imageAvailableSemaphore(), swapchain.renderFinishedSemaphore(imageIndex));
+        CommandPool.Submission submission = commands.submitAsync(commandBuffer ->
+                        lastPassTimings = graph.record(commandBuffer),
+                swapchain.imageAvailableSemaphore(),
+                swapchain.renderFinishedSemaphore(imageIndex));
 
         if (submission == null) {
             return "the sky pass could not be submitted; see the log";
