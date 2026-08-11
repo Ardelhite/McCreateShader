@@ -282,7 +282,11 @@ public final class ImmediateMirror {
         }
     }
 
+    private static final List<GpuImage> retiredImages = new ArrayList<>();
+    private static int retiredImagesCountdown;
+
     private static void refreshTextures() {
+        List<Integer> stale = new ArrayList<>();
         for (Map.Entry<Integer, MirroredTexture> entry : textures.entrySet()) {
             MirroredTexture mirrored = entry.getValue();
             int glId = entry.getKey();
@@ -295,6 +299,11 @@ public final class ImmediateMirror {
                         GL11.GL_TEXTURE_HEIGHT);
                 if (width != mirrored.image().width()
                         || height != mirrored.image().height()) {
+                    // The GL name was reused for a different texture (font
+                    // atlases reallocate, deleted ids recycle). Drop the entry
+                    // so the next draw re-mirrors it; the image itself is
+                    // parked briefly for frames still in flight.
+                    stale.add(entry.getKey());
                     continue;
                 }
                 ByteBuffer pixels = MemoryUtil.memAlloc(width * height * 4);
@@ -309,6 +318,7 @@ public final class ImmediateMirror {
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
             }
         }
+        finishRefresh(stale);
     }
 
     private static void copyInto(GpuImage image, ByteBuffer pixels, int width, int height) {
@@ -430,6 +440,22 @@ public final class ImmediateMirror {
             if (pixels != null) {
                 MemoryUtil.memFree(pixels);
             }
+        }
+    }
+
+    private static void finishRefresh(List<Integer> stale) {
+        for (Integer id : stale) {
+            MirroredTexture removed = textures.remove(id);
+            if (removed != null) {
+                retiredImages.add(removed.image());
+                retiredImagesCountdown = 8;
+            }
+        }
+        if (!retiredImages.isEmpty() && --retiredImagesCountdown <= 0) {
+            for (GpuImage image : retiredImages) {
+                image.close();
+            }
+            retiredImages.clear();
         }
     }
 

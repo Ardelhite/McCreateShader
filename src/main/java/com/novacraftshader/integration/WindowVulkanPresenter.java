@@ -99,6 +99,15 @@ public final class WindowVulkanPresenter {
     private int layerHeight;
 
     /**
+     * Vsync by pacing, not by FIFO: a FIFO present blocks the game thread
+     * when the queue fills (measured 47 fps, 1%% low 2.7), so the swapchain
+     * stays IMMEDIATE and vsync simply skips presents until the next refresh
+     * interval. The screen cannot show more frames either way.
+     */
+    private long lastPresentNanos;
+    private long refreshIntervalNanos;
+
+    /**
      * GL clip space to Vulkan clip space: y flips, z compresses from -1..1 to
      * 0..1. Applied on the left of the game's own projection so the captured
      * matrices can be used untouched.
@@ -313,6 +322,20 @@ public final class WindowVulkanPresenter {
         }
         if (inFlight.size() >= Math.max(1, swapchain.imageCount() - 1)) {
             return SKIPPED;
+        }
+
+        if (VulkanWindowMode.isVsyncRequested()) {
+            if (refreshIntervalNanos == 0) {
+                org.lwjgl.glfw.GLFWVidMode mode = GLFW.glfwGetVideoMode(
+                        GLFW.glfwGetPrimaryMonitor());
+                int refresh = mode == null ? 60 : Math.max(30, mode.refreshRate());
+                refreshIntervalNanos = 1_000_000_000L / refresh;
+            }
+            long now = System.nanoTime();
+            if (now - lastPresentNanos < refreshIntervalNanos) {
+                return SKIPPED;
+            }
+            lastPresentNanos = now;
         }
 
         int imageIndex = swapchain.acquire(0);
