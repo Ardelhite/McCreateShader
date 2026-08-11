@@ -165,19 +165,21 @@ public final class MetalPresenter {
             layerScale = scale;
         }
 
-        if (VulkanWindowMode.isVsyncRequested()) {
-            if (refreshIntervalNanos == 0) {
-                org.lwjgl.glfw.GLFWVidMode mode = GLFW.glfwGetVideoMode(
-                        GLFW.glfwGetPrimaryMonitor());
-                int refresh = mode == null ? 60 : Math.max(30, mode.refreshRate());
-                refreshIntervalNanos = 1_000_000_000L / refresh;
-            }
-            long now = System.nanoTime();
-            if (now - lastPresentNanos < refreshIntervalNanos) {
-                return "";
-            }
-            lastPresentNanos = now;
+        // Pace presents to the refresh rate unconditionally: the screen shows
+        // no more either way, and presenting faster starves the drawable pool
+        // and turns nextDrawable into an intermittent block (measured as
+        // 1% low 8.5 fps on the game thread).
+        if (refreshIntervalNanos == 0) {
+            org.lwjgl.glfw.GLFWVidMode mode = GLFW.glfwGetVideoMode(
+                    GLFW.glfwGetPrimaryMonitor());
+            int refresh = mode == null ? 60 : Math.max(30, mode.refreshRate());
+            refreshIntervalNanos = 1_000_000_000L / refresh;
         }
+        long now = System.nanoTime();
+        if (now - lastPresentNanos < refreshIntervalNanos) {
+            return "";
+        }
+        lastPresentNanos = now;
 
         writeSkyVertices(width, height);
         if (!MetalBridge.encodeSkyFrame(metalLayer, skyPipeline, vertexBuffer,
