@@ -43,6 +43,7 @@ public final class FrameCounter {
     private static void onRenderFrame(RenderFrameEvent.Post event) {
         // Published so validation messages can be attributed to a frame.
         ValidationMessageCollector.setCurrentFrame(FRAMES.incrementAndGet());
+        FrameTimeRecorder.onFrame();
     }
 
     private static void onClientTick(ClientTickEvent.Post event) {

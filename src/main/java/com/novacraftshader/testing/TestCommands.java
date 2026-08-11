@@ -68,7 +68,8 @@ final class TestCommands {
                 "command", "teleport", "camera", "time", "weather", "freeze", "unfreeze",
                 "set-options", "set-resolution", "hide-gui", "stay-focused",
                 "set-renderer", "set-shaderpack",
-                "wait-frames", "wait-chunks", "wait-stable", "capture", "compute-selftest",
+                "wait-frames", "wait-chunks", "wait-stable", "capture", "benchmark",
+                "compute-selftest",
                 "dump-capabilities", "dump-interop", "dump-sodium", "dump-renderpath",
                 "suppress-pass", "dump-validation", "write-manifest",
                 "shutdown");
@@ -100,6 +101,7 @@ final class TestCommands {
             case "wait-chunks" -> waitChunks(request, timeout);
             case "wait-stable" -> waitStable(request, timeout);
             case "capture" -> capture(request, timeout);
+            case "benchmark" -> benchmark(request);
             case "compute-selftest" -> computeSelfTest(request);
             case "dump-interop" -> dumpInterop(request, timeout);
             case "dump-sodium" -> dumpSodium(request);
@@ -496,6 +498,85 @@ final class TestCommands {
      * <p>Runs on the render thread: the OpenGL side can only be asked where the
      * context is current.
      */
+    /**
+     * Measure frame times over a fixed window and write the numbers down.
+     *
+     * <p>This is the instrument the Metal plan's performance claim will be
+     * judged by, so it produces exactly the metrics that plan names as gates:
+     * average FPS, 1% low, frame time percentiles, hitch count. The same
+     * command, unchanged, will measure the OpenGL baseline today and any
+     * future backend later -- comparability is the point.
+     *
+     * <p>The caller is responsible for the scene being representative and
+     * steady (vsync off, framerate uncapped, camera fixed) before calling.
+     * Warm-up happens here so that pipeline compilation and chunk upload
+     * spikes from scene setup do not land in the measurement.
+     */
+    private TestProtocol.Response benchmark(TestProtocol.Request request) {
+        String id = request.string("id", null);
+        if (id == null) {
+            return TestProtocol.Response.error(request, "benchmark needs an 'id'.");
+        }
+        long warmupMs = (long) request.number("warmupMs", 3_000);
+        long durationMs = (long) request.number("durationMs", 10_000);
+        if (durationMs < 1_000 || durationMs > 120_000) {
+            return TestProtocol.Response.error(request,
+                    "durationMs must be between 1000 and 120000.");
+        }
+
+        try {
+            Thread.sleep(warmupMs);
+            FrameTimeRecorder.start();
+            Thread.sleep(durationMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return TestProtocol.Response.error(request, "Benchmark interrupted.");
+        }
+
+        Map<String, Object> stats = FrameTimeRecorder.stop();
+        if (stats == null) {
+            return TestProtocol.Response.error(request,
+                    "Fewer than two frames rendered during the window. Is the game "
+                            + "minimised or the render thread stalled?");
+        }
+
+        // Everything needed to know whether two benchmark files are comparable.
+        Map<String, Object> report = new LinkedHashMap<>();
+        report.put("id", id);
+        report.put("stats", stats);
+        Minecraft mc = Minecraft.getInstance();
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("width", mc.getWindow().getWidth());
+        conditions.put("height", mc.getWindow().getHeight());
+        conditions.put("renderDistance", mc.options.renderDistance().get());
+        conditions.put("vsync", mc.options.enableVsync().get());
+        conditions.put("framerateLimit", mc.options.framerateLimit().get());
+        conditions.put("graphics", String.valueOf(mc.options.graphicsMode().get()));
+        SodiumIntegration.Survey sodium = SodiumIntegration.survey();
+        conditions.put("sodium", sodium.rawVersion() == null ? "absent" : sodium.rawVersion());
+        conditions.put("renderPathIntercepting",
+                com.novacraftshader.graphics.RenderPath.isIntercepting());
+        conditions.put("suppressedPasses",
+                com.novacraftshader.graphics.RenderPath.report().suppressedPasses());
+        report.put("conditions", conditions);
+
+        try {
+            Path directory = run.directory().resolve("benchmarks");
+            Files.createDirectories(directory);
+            Path file = directory.resolve(id + ".json");
+            Files.writeString(file, new com.google.gson.GsonBuilder().setPrettyPrinting()
+                    .create().toJson(report));
+            report.put("file", file.toAbsolutePath().toString());
+        } catch (Exception e) {
+            return TestProtocol.Response.error(request,
+                    "Benchmark ran but the report could not be written: " + e);
+        }
+
+        return TestProtocol.Response.ok(request,
+                stats.get("avgFps") + " fps average, " + stats.get("onePercentLowFps")
+                        + " fps 1% low over " + stats.get("frames") + " frames.", report);
+    }
+
     private TestProtocol.Response dumpInterop(TestProtocol.Request request, long timeout) {
         VulkanContext context = vulkanSupplier.get();
         VulkanBridge bridge = bridgeSupplier.get();

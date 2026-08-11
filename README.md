@@ -165,7 +165,37 @@ python3 tools/testctl.py suppress-pass                     # 全て返す
 
 5 パス全てを奪うと画面から地形が完全に消える（差分 100%、MAE 141）。injection しただけの位置ではなく、実際に所有権を取れる位置であることの確認。
 
-### Sodium が入っていても同じ継ぎ目が効く
+### ベンチマークと Metal 移行の見込み
+
+`benchmark` コマンドが frame time を計測し JSON に残す（avg / 1% low / p50 / p95 / p99 / hitch 数）。Metal 計画の性能主張はこの数字で判定する。
+
+```bash
+python3 tools/testctl.py benchmark --arg id=my-run --arg warmupMs=5000 --arg durationMs=15000
+# → run/novacraftshader/runs/<run>/benchmarks/my-run.json
+```
+
+開発機（Apple Silicon）での OpenGL 基準値。normal world・renderDistance 16・1920x1080・vsync off・起動を分けて各 3 回、中央値:
+
+| 構成 | avg fps | ms/frame | 1% low |
+|---|---:|---:|---:|
+| vanilla GL | 176 | 5.67 | 80 |
+| vanilla GL・地形 suppress | 808 | 1.24 | 123 |
+| Sodium GL | 560 | 1.79 | 122 |
+| Sodium GL・地形 suppress | 718 | 1.39 | 131 |
+
+読み方: **vanilla はフレームの 78% を地形描画に使っている**（suppress-pass で地形パスを奪った差分）。Sodium は同一 GL 上でそれを 0.39ms にする — 地形レンダラの実装だけで 3.18 倍の差が出ることの実測。Metal/Vulkan native はこの領域を変換層（Apple GL は Metal 上のエミュレーション）なしで扱う。平均 fps に既に余裕があるこの開発機では、改善の主戦場は 1% low / p99（Sodium でも 1% low は平均の 1/4 に落ちる）。
+
+### OpenGL 無しで画面に出す経路は動く
+
+```bash
+./gradlew presentDemo
+```
+
+`GLFW_NO_API` window に `CAMetalLayer` を attach（LWJGL の objc_msgSend binding のみ、ObjC++ 不要）、`VK_EXT_metal_surface` で surface を作り、既存の Swapchain が MoltenVK 経由で present する。完全直列ループで 118fps（120Hz display sync 上限、p50 8.36ms）。**「Minecraft の window は OpenGL でなければならない」は成立しない**ことの実証で、17ms/frame の CPU ブリッジに代わる出口がこれになる。
+
+実装で踏んだ罠 2 つ（native bridge を書く時も同じ）: ObjC の autoreleased 戻り値（`+layer` 等）は autorelease pool の無い JVM スレッドでは次の message までに死ぬ — `alloc`/`init` を使う。`VkMetalSurfaceCreateInfoEXT.pLayer` には layer ポインタ値を struct へ直接書く — LWJGL の PointerBuffer setter 経由だとバッファのアドレスが入り、MoltenVK がバッファを layer と誤読して abort する。
+
+## Sodium が入っていても同じ継ぎ目が効く
 
 Sodium 0.8.12 は `renderSectionLayer` を置き換えるのではなく内側に入るため、HEAD への injection はその上流にある。Sodium 有無どちらでも 5 パスに到達し、どちらでも全パスを奪うと地形が 100% 消える。
 

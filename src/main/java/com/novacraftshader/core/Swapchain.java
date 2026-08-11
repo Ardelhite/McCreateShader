@@ -56,6 +56,7 @@ public final class Swapchain implements AutoCloseable {
     private long[] renderFinished = new long[0];
     private int format;
     private int presentMode;
+    private boolean preferImmediate;
     private int width;
     private int height;
     private int frame;
@@ -90,7 +91,21 @@ public final class Swapchain implements AutoCloseable {
      * @return the swapchain, or null if it could not be created
      */
     public static Swapchain create(LogicalDevice device, long surface, int width, int height) {
+        return create(device, surface, width, height, false);
+    }
+
+    /**
+     * Create a swapchain, optionally asking for an unthrottled present mode.
+     *
+     * @param preferImmediate prefer {@code IMMEDIATE} over everything else.
+     *                        For measurement only: FIFO waits for the display,
+     *                        so a frame-rate measured under it is the refresh
+     *                        rate, not the renderer. Tears, by design.
+     */
+    public static Swapchain create(LogicalDevice device, long surface, int width, int height,
+                                   boolean preferImmediate) {
         Swapchain swapchain = new Swapchain(device, surface);
+        swapchain.preferImmediate = preferImmediate;
         if (!swapchain.build(width, height, VK10.VK_NULL_HANDLE)) {
             return null;
         }
@@ -414,6 +429,13 @@ public final class Swapchain implements AutoCloseable {
         KHRSurface.vkGetPhysicalDeviceSurfacePresentModesKHR(
                 physicalDevice(), surface, count, modes);
 
+        if (preferImmediate) {
+            for (int i = 0; i < count.get(0); i++) {
+                if (modes.get(i) == KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR) {
+                    return KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR;
+                }
+            }
+        }
         for (int i = 0; i < count.get(0); i++) {
             if (modes.get(i) == KHRSurface.VK_PRESENT_MODE_MAILBOX_KHR) {
                 return KHRSurface.VK_PRESENT_MODE_MAILBOX_KHR;

@@ -221,6 +221,27 @@ tasks.matching { it.name == 'runClient' }.configureEach {
     dependsOn 'sodiumMod'
 }
 
+// The Metal plan's Phase 1 vertical slice: a real window, no OpenGL, Vulkan
+// presenting through CAMetalLayer. Needs GLFW on the classpath (Minecraft
+// normally provides it) and, on macOS, the JVM's first thread.
+configurations {
+    presentDemoRuntime
+}
+
+tasks.register('presentDemo', JavaExec) {
+    group = 'verification'
+    description = 'Opens a GLFW_NO_API window and presents the Vulkan test scene into it'
+
+    classpath = sourceSets.main.output + configurations.presentDemoRuntime
+    mainClass = 'com.novacraftshader.headless.WindowPresentDemo'
+    jvmArgs '-XstartOnFirstThread'
+    systemProperty 'novacraftshader.dev', 'true'
+    // The build may run on an older Gradle JVM; the demo is compiled for 21.
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
 tasks.register('headlessLibs') {
     group = 'verification'
     description = 'Downloads the libraries the headless distribution needs'
@@ -253,6 +274,21 @@ dependencies {
     lwjglVulkanModules.each { module ->
         runtimeOnly module                 // published jar's dependencies
         additionalRuntimeClasspath module  // the dev run's game classpath
+    }
+
+    // Everything the present demo needs to run as a plain JVM program.
+    ['org.lwjgl:lwjgl:3.3.3',
+     'org.lwjgl:lwjgl:3.3.3:natives-macos-arm64',
+     'org.lwjgl:lwjgl-glfw:3.3.3',
+     'org.lwjgl:lwjgl-glfw:3.3.3:natives-macos-arm64',
+     'org.lwjgl:lwjgl-vulkan:3.3.3',
+     'org.lwjgl:lwjgl-vulkan:3.3.3:natives-macos-arm64',
+     'org.lwjgl:lwjgl-shaderc:3.3.3',
+     'org.lwjgl:lwjgl-shaderc:3.3.3:natives-macos-arm64',
+     'com.google.code.gson:gson:2.10.1',
+     'org.slf4j:slf4j-api:2.0.9',
+     'org.slf4j:slf4j-simple:2.0.9'].each { module ->
+        presentDemoRuntime module
     }
 }
 
