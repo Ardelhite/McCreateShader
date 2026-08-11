@@ -60,7 +60,7 @@ public final class ImmediateMirror {
 
     /** One recorded immediate draw. */
     record Draw(long arenaOffset, int indexCount, int textureGlId, boolean particle,
-                Matrix4f modelView, Matrix4f projection,
+                boolean blend, Matrix4f modelView, Matrix4f projection,
                 float red, float green, float blue, float alpha) {}
 
     private record MirroredTexture(GpuImage image, long descriptorSet) {}
@@ -166,8 +166,11 @@ public final class ImmediateMirror {
         TerrainMirror.ensureQuadCapacity(vertexCount / 4);
 
         float[] color = RenderSystem.getShaderColor();
+        // The GL blend toggle at this instant is the render type's word on
+        // translucency: entity shadows and ghostly mobs draw with it on.
         draws.add(new Draw(offset, vertexCount / 4 * 6,
                 RenderSystem.getShaderTexture(0), particle,
+                GL11.glIsEnabled(GL11.GL_BLEND),
                 new Matrix4f(RenderSystem.getModelViewMatrix()),
                 new Matrix4f(RenderSystem.getProjectionMatrix()),
                 color[0], color[1], color[2], color[3]));

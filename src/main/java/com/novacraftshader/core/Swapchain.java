@@ -417,6 +417,16 @@ public final class Swapchain implements AutoCloseable {
         KHRSurface.vkGetPhysicalDeviceSurfaceFormatsKHR(
                 physicalDevice(), surface, count, formats);
 
+        // UNORM first: the renderer writes linear bytes, and an SRGB swapchain
+        // would re-encode them on the blit -- a uniform midtone lift that made
+        // everything visibly paler than the GL output of the same bytes.
+        for (int i = 0; i < count.get(0); i++) {
+            if (formats.get(i).format() == VK10.VK_FORMAT_B8G8R8A8_UNORM
+                    && formats.get(i).colorSpace()
+                            == KHRSurface.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                return formats.get(i);
+            }
+        }
         for (int i = 0; i < count.get(0); i++) {
             if (formats.get(i).format() == VK10.VK_FORMAT_B8G8R8A8_SRGB
                     && formats.get(i).colorSpace()

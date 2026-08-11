@@ -67,6 +67,8 @@ public final class EntityPipeline implements AutoCloseable {
     public enum Kind {
         /** NEW_ENTITY: 36 bytes, opaque with alpha discard. */
         ENTITY,
+        /** NEW_ENTITY drawn while GL blending was on: shadows, ghosts. */
+        ENTITY_TRANSLUCENT,
         /** PARTICLE: 28 bytes, alpha blended, no depth writes. */
         PARTICLE
     }
@@ -342,6 +344,7 @@ public final class EntityPipeline implements AutoCloseable {
                                        long vertexModule, long fragmentModule,
                                        long layout, Kind kind) {
         boolean particle = kind == Kind.PARTICLE;
+        boolean blended = kind != Kind.ENTITY;
         VkPipelineShaderStageCreateInfo.Buffer stages =
                 VkPipelineShaderStageCreateInfo.calloc(2, stack);
         stages.get(0)
@@ -416,18 +419,18 @@ public final class EntityPipeline implements AutoCloseable {
                 VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                         .depthTestEnable(true)
-                        .depthWriteEnable(!particle)
+                        .depthWriteEnable(!blended)
                         .depthCompareOp(VK10.VK_COMPARE_OP_LESS);
 
         VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
                 VkPipelineColorBlendAttachmentState.calloc(1, stack);
         blendAttachment.get(0)
-                .blendEnable(particle)
+                .blendEnable(blended)
                 .colorWriteMask(VK10.VK_COLOR_COMPONENT_R_BIT
                         | VK10.VK_COLOR_COMPONENT_G_BIT
                         | VK10.VK_COLOR_COMPONENT_B_BIT
                         | VK10.VK_COLOR_COMPONENT_A_BIT);
-        if (particle) {
+        if (blended) {
             blendAttachment.get(0)
                     .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
                     .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)

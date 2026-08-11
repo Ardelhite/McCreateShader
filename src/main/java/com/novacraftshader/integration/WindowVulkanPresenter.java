@@ -82,6 +82,7 @@ public final class WindowVulkanPresenter {
     private TerrainPipeline terrainPipeline;
     private TerrainPipeline translucentPipeline;
     private com.novacraftshader.core.EntityPipeline entityPipeline;
+    private com.novacraftshader.core.EntityPipeline entityBlendPipeline;
     private com.novacraftshader.core.EntityPipeline particlePipeline;
     private ByteBuffer entityPushScratch;
     private long entityDrawsLastFrame;
@@ -226,6 +227,10 @@ public final class WindowVulkanPresenter {
         if (particlePipeline != null) {
             particlePipeline.close();
             particlePipeline = null;
+        }
+        if (entityBlendPipeline != null) {
+            entityBlendPipeline.close();
+            entityBlendPipeline = null;
         }
         if (entityPipeline != null) {
             entityPipeline.close();
@@ -441,8 +446,9 @@ public final class WindowVulkanPresenter {
             if (textureSet == VK10.VK_NULL_HANDLE) {
                 continue;
             }
-            com.novacraftshader.core.EntityPipeline wanted =
-                    draw.particle() ? particlePipeline : entityPipeline;
+            com.novacraftshader.core.EntityPipeline wanted = draw.particle()
+                    ? particlePipeline
+                    : (draw.blend() ? entityBlendPipeline : entityPipeline);
             if (wanted != bound) {
                 wanted.bind(commandBuffer);
                 bound = wanted;
@@ -655,6 +661,12 @@ public final class WindowVulkanPresenter {
                 context, device, target, context.pipelineCacheHandle());
         if (entityPipeline == null) {
             return "Entity pipeline creation failed.";
+        }
+        entityBlendPipeline = com.novacraftshader.core.EntityPipeline.create(
+                context, device, target, context.pipelineCacheHandle(),
+                com.novacraftshader.core.EntityPipeline.Kind.ENTITY_TRANSLUCENT);
+        if (entityBlendPipeline == null) {
+            return "Translucent entity pipeline creation failed.";
         }
         particlePipeline = com.novacraftshader.core.EntityPipeline.create(
                 context, device, target, context.pipelineCacheHandle(),
