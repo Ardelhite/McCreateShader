@@ -105,6 +105,14 @@ public final class NeoForgeLifecycle {
         metalBridge = new MetalLayerBridge(vulkan);
         metalBridge.register(net.neoforged.neoforge.common.NeoForge.EVENT_BUS);
 
+        // In Vulkan-window mode the game window has no GL context at all, and
+        // the presenter is its only source of pixels. Hooked in here because
+        // this is the first moment the Vulkan context exists; the flip seam
+        // has been skipping frames until now.
+        if (VulkanWindowMode.isActive()) {
+            VulkanWindowMode.setPresenter(new WindowVulkanPresenter(vulkan));
+        }
+
         // Looked at once at startup so a launch log records it, and looked at
         // again on demand by dump-sodium. Nothing is patched either way: plan
         // section 9.1 asks that this mod's presence alone not change how Sodium
@@ -127,6 +135,11 @@ public final class NeoForgeLifecycle {
         metalBridge = null;
         if (metal != null) {
             metal.disable();
+        }
+        WindowVulkanPresenter presenter = VulkanWindowMode.presenter();
+        VulkanWindowMode.setPresenter(null);
+        if (presenter != null) {
+            presenter.close();
         }
         VulkanContext context = vulkan;
         vulkan = null;

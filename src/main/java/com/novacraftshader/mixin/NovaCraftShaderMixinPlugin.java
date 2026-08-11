@@ -29,12 +29,14 @@ import java.util.Set;
 public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
 
     /** Read once. Mixin asks per target class and the answer cannot change. */
-    private boolean enabled;
+    private boolean interceptionEnabled;
+    private boolean vulkanWindowEnabled;
 
     @Override
     public void onLoad(String mixinPackage) {
-        enabled = DevMode.isRenderInterceptionEnabled();
-        if (enabled) {
+        interceptionEnabled = DevMode.isRenderInterceptionEnabled();
+        vulkanWindowEnabled = DevMode.isVulkanWindowEnabled();
+        if (interceptionEnabled) {
             RenderPath.markIntercepting();
         }
         // No logger here: this runs during class loading, before the mod's own
@@ -44,7 +46,14 @@ public final class NovaCraftShaderMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return enabled;
+        // Two independent gates for two independent experiments. The render
+        // interception seam and the window swap can be enabled separately;
+        // each mixin belongs to exactly one of them.
+        if (mixinClassName.endsWith(".WindowMixin")
+                || mixinClassName.endsWith(".RenderSystemMixin")) {
+            return vulkanWindowEnabled;
+        }
+        return interceptionEnabled;
     }
 
     @Override

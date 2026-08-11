@@ -606,10 +606,11 @@ public final class MetalLayerBridge {
         }
     }
 
-    private static void transition(org.lwjgl.vulkan.VkCommandBuffer commandBuffer, long image,
-                                   int oldLayout, int newLayout,
-                                   int sourceStage, int destinationStage,
-                                   int sourceAccess, int destinationAccess) {
+    /** Shared with {@link WindowVulkanPresenter}, which presents the same way. */
+    static void transition(org.lwjgl.vulkan.VkCommandBuffer commandBuffer, long image,
+                           int oldLayout, int newLayout,
+                           int sourceStage, int destinationStage,
+                           int sourceAccess, int destinationAccess) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
             barrier.get(0)

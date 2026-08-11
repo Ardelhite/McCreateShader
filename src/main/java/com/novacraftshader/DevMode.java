@@ -77,6 +77,25 @@ public final class DevMode {
     }
 
     /**
+     * Whether the game window should be created without an OpenGL context and
+     * presented through Vulkan/Metal instead.
+     *
+     * <p>The window-swap mixins are gated on this the same way render
+     * interception is gated: read by the mixin config plugin during class
+     * loading, so when it is off, {@code Window} and {@code RenderSystem} are
+     * loaded exactly as shipped. There is no run-time toggle for the same
+     * reason there is none for interception -- by the time the game runs, the
+     * classes are loaded one way or the other, and a window cannot change API
+     * after creation anyway.
+     *
+     * <p>Dev builds only. This is the experimental renderer path of plan
+     * Phase 4, entered via {@code -Pwindow_vulkan=true}.
+     */
+    public static boolean isVulkanWindowEnabled() {
+        return isDevBuild() && Boolean.getBoolean("novacraftshader.window.vulkan");
+    }
+
+    /**
      * Whether the TestController should start.
      *
      * <p>On in a dev run, since driving the game from CI is the point of having

@@ -6,7 +6,9 @@
   "plugin": "com.novacraftshader.mixin.NovaCraftShaderMixinPlugin",
   "refmap": "novacraftshader.refmap.json",
   "client": [
-    "LevelRendererMixin"
+    "LevelRendererMixin",
+    "WindowMixin",
+    "RenderSystemMixin"
   ],
   "injectors": {
     "defaultRequire": 1

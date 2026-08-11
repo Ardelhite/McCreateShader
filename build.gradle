@@ -62,6 +62,12 @@ neoForge {
             // other. Run with -Prender_intercept=true.
             systemProperty 'novacraftshader.render.intercept',
                     project.findProperty('render_intercept') == 'true' ? 'true' : 'false'
+            // The experimental Vulkan window: GLFW_NO_API + CAMetalLayer
+            // presentation, with GL kept alive on a hidden shadow window as
+            // the ground truth. Same launch-time gating as interception.
+            // Run with -Pwindow_vulkan=true.
+            systemProperty 'novacraftshader.window.vulkan',
+                    project.findProperty('window_vulkan') == 'true' ? 'true' : 'false'
         }
     }
 

@@ -71,7 +71,7 @@ final class TestCommands {
         return List.of("help", "wait-ready", "create-world", "load-world", "disconnect",
                 "command", "teleport", "camera", "time", "weather", "freeze", "unfreeze",
                 "set-options", "set-resolution", "hide-gui", "stay-focused",
-                "set-renderer", "set-shaderpack", "metal-overlay",
+                "set-renderer", "set-shaderpack", "metal-overlay", "window-mode",
                 "wait-frames", "wait-chunks", "wait-stable", "capture", "benchmark",
                 "compute-selftest",
                 "dump-capabilities", "dump-interop", "dump-sodium", "dump-renderpath",
@@ -118,6 +118,7 @@ final class TestCommands {
 
             case "set-renderer" -> setRenderer(request, timeout);
             case "metal-overlay" -> metalOverlay(request, timeout);
+            case "window-mode" -> windowMode(request);
             case "set-shaderpack" -> TestProtocol.Response.unsupported(request,
                     "Shader pack selection arrives with Iris compatibility in phase 5.");
 
@@ -720,6 +721,25 @@ final class TestCommands {
                 : TestProtocol.Response.ok(request,
                         "Vulkan output presenting through CAMetalLayer inside the game window.",
                         bridge.report());
+    }
+
+    /**
+     * Report the Vulkan-window mode: whether the game window was created
+     * without GL, where the shadow context lives, and what the presenter has
+     * put on screen. Read-only -- the swap is a launch-time decision.
+     */
+    private TestProtocol.Response windowMode(TestProtocol.Request request) {
+        Map<String, Object> report = new LinkedHashMap<>();
+        report.put("requested", com.novacraftshader.integration.VulkanWindowMode.isRequested());
+        report.put("active", com.novacraftshader.integration.VulkanWindowMode.isActive());
+        report.put("shadowWindow", com.novacraftshader.integration.VulkanWindowMode.shadowWindow());
+        report.put("flips", com.novacraftshader.integration.VulkanWindowMode.flipCount());
+        report.put("vsyncRequested",
+                com.novacraftshader.integration.VulkanWindowMode.isVsyncRequested());
+        com.novacraftshader.integration.WindowVulkanPresenter presenter =
+                com.novacraftshader.integration.VulkanWindowMode.presenter();
+        report.put("presenter", presenter == null ? null : presenter.report());
+        return TestProtocol.Response.ok(request, "Vulkan window mode status.", report);
     }
 
     private TestProtocol.Response dumpCapabilities(TestProtocol.Request request) {
