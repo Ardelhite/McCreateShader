@@ -48,7 +48,10 @@ public final class MetalBridge {
     static native void nTextureUpload(long texture, int width, int height,
                                       long dataAddress);
     static native long nCreateSodiumPipeline(long device, boolean translucent);
-    static native long nCreateDepthState(long device, boolean writeDepth);
+    static native long nCreateImmediatePipeline(long device, int kind);
+    static native long nCreateSamplerState(long device, boolean clamp);
+    static native long nCreateDepthState(long device, boolean writeDepth,
+                                         boolean testDepth);
     static native long nBeginFrame(long queue, long layer, long depthTexture);
     static native void nEncodeSkyPass(long context, long pipeline, long depthState,
                                       long buffer, int vertexCount);
@@ -58,6 +61,13 @@ public final class MetalBridge {
                                           long lightmap, long constantsAddress,
                                           int constantsBytes, int[] indexCounts,
                                           int[] firstIndices, int[] baseVertices);
+    static native void nEncodeImmediateDraw(long context, long pipeline,
+                                            long depthState, long vertexBuffer,
+                                            long vertexOffset, long indexBuffer,
+                                            int indexCount, long texture,
+                                            long lightmap, long sampler,
+                                            long constantsAddress,
+                                            int constantsBytes);
     static native void nEndFrame(long context);
 
     /** Load the dylib and bring up device + queue. Idempotent. */
@@ -158,8 +168,17 @@ public final class MetalBridge {
         return ensureLoaded() ? nCreateSodiumPipeline(device, translucent) : 0;
     }
 
-    public static long createDepthState(boolean writeDepth) {
-        return ensureLoaded() ? nCreateDepthState(device, writeDepth) : 0;
+    public static long createDepthState(boolean writeDepth, boolean testDepth) {
+        return ensureLoaded() ? nCreateDepthState(device, writeDepth, testDepth) : 0;
+    }
+
+    /** One immediate pipeline by EntityPipeline.Kind ordinal. */
+    public static long createImmediatePipeline(int kind) {
+        return ensureLoaded() ? nCreateImmediatePipeline(device, kind) : 0;
+    }
+
+    public static long createSamplerState(boolean clamp) {
+        return ensureLoaded() ? nCreateSamplerState(device, clamp) : 0;
     }
 
     public static long beginFrame(long layer, long depthTexture) {
@@ -180,6 +199,17 @@ public final class MetalBridge {
         nEncodeSodiumBatch(context, pipeline, depthState, vertexBuffer, indexBuffer,
                 atlas, lightmap, constantsAddress, constantsBytes,
                 indexCounts, firstIndices, baseVertices);
+    }
+
+    public static void encodeImmediateDraw(long context, long pipeline,
+                                           long depthState, long vertexBuffer,
+                                           long vertexOffset, long indexBuffer,
+                                           int indexCount, long texture,
+                                           long lightmap, long sampler,
+                                           long constantsAddress, int constantsBytes) {
+        nEncodeImmediateDraw(context, pipeline, depthState, vertexBuffer,
+                vertexOffset, indexBuffer, indexCount, texture, lightmap, sampler,
+                constantsAddress, constantsBytes);
     }
 
     public static void endFrame(long context) {

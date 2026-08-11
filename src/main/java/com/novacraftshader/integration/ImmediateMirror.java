@@ -70,6 +70,19 @@ public final class ImmediateMirror {
     private static DeviceMemory allocator;
     private static CommandPool commands;
 
+    // ---- Metal backend state (B3): shared MTLBuffer arenas and MTLTexture
+    // mirrors, same shapes as the Vulkan side. Entries are released through
+    // MetalBridge on the render thread.
+    private static boolean metalMode;
+    /** Per-slot {buffer, contents, size}; grown with copy like the GpuBuffers. */
+    private static final long[][] metalArenas = new long[ARENA_SLOTS][];
+    /** glId -> {texture, width, height, clampFlag}. */
+    private static final Map<Integer, long[]> metalTextures = new HashMap<>();
+    /** Retired {handle, framesLeft}; buffers and textures age the same way. */
+    private static final java.util.ArrayDeque<long[]> metalRetired =
+            new java.util.ArrayDeque<>();
+    private static final int METAL_RETIRE_FRAMES = 8;
+
     private static final GpuBuffer[] arenas = new GpuBuffer[ARENA_SLOTS];
     private static int arenaIndex;
     private static long arenaCursor;
@@ -95,6 +108,15 @@ public final class ImmediateMirror {
         }
     }
 
+    /** Mirror into shared MTLBuffers instead of Vulkan memory. Render thread. */
+    public static void installMetal() {
+        metalMode = true;
+    }
+
+    public static boolean isMetalMode() {
+        return metalMode;
+    }
+
     /** The pipeline that owns the texture descriptor sets. Presenter calls. */
     public static void setPipeline(EntityPipeline pipeline) {
         if (pipelineForSets != pipeline) {
@@ -107,12 +129,26 @@ public final class ImmediateMirror {
     }
 
     public static boolean isInstalled() {
-        return allocator != null;
+        return allocator != null || metalMode;
     }
 
     /** Release everything. After the presenter's device wait. */
     public static void uninstall() {
         draws.clear();
+        for (int i = 0; i < ARENA_SLOTS; i++) {
+            if (metalArenas[i] != null) {
+                com.novacraftshader.metal.MetalBridge.release(metalArenas[i][0]);
+                metalArenas[i] = null;
+            }
+        }
+        for (long[] entry : metalTextures.values()) {
+            com.novacraftshader.metal.MetalBridge.release(entry[0]);
+        }
+        metalTextures.clear();
+        while (!metalRetired.isEmpty()) {
+            com.novacraftshader.metal.MetalBridge.release(metalRetired.pollFirst()[0]);
+        }
+        metalMode = false;
         for (int i = 0; i < ARENA_SLOTS; i++) {
             if (arenas[i] != null) {
                 arenas[i].close();
@@ -143,7 +179,7 @@ public final class ImmediateMirror {
         // the Metal backend needs the GL name too, and entity draws are the
         // one moment unit 2 reliably holds it.
         TerrainMirror.noteLightmapCandidate(RenderSystem.getShaderTexture(2));
-        if (allocator == null) {
+        if (allocator == null && !metalMode) {
             return;
         }
         MeshData.DrawState state = mesh.drawState();
@@ -170,23 +206,6 @@ public final class ImmediateMirror {
             skippedMeshes++;
             return;
         }
-
-        ByteBuffer bytes = mesh.vertexBuffer();
-        int byteCount = bytes.remaining();
-        GpuBuffer arena = arenaFor(byteCount);
-        if (arena == null) {
-            droppedForSpace++;
-            return;
-        }
-        long offset = arenaCursor;
-        if (arena.write(bytes.duplicate(), offset) != null) {
-            droppedForSpace++;
-            return;
-        }
-        arenaCursor = offset + byteCount;
-
-        int vertexCount = state.vertexCount();
-        TerrainMirror.ensureQuadCapacity(vertexCount / 4);
 
         float[] color = RenderSystem.getShaderColor();
         // The GL blend toggle at this instant is the render type's word on
@@ -217,6 +236,34 @@ public final class ImmediateMirror {
         if (kind == EntityPipeline.Kind.ENTITY && blendOn) {
             kind = EntityPipeline.Kind.ENTITY_TRANSLUCENT;
         }
+
+        // Kind fully resolved; now the bytes go to whichever backend's arena.
+        ByteBuffer bytes = mesh.vertexBuffer();
+        int byteCount = bytes.remaining();
+        long offset = arenaCursor;
+        if (metalMode) {
+            long[] arena = metalArenaFor(byteCount);
+            if (arena == null) {
+                droppedForSpace++;
+                return;
+            }
+            MemoryUtil.memCopy(MemoryUtil.memAddress(bytes), arena[1] + offset,
+                    byteCount);
+        } else {
+            GpuBuffer arena = arenaFor(byteCount);
+            if (arena == null || arena.write(bytes.duplicate(), offset) != null) {
+                droppedForSpace++;
+                return;
+            }
+        }
+        arenaCursor = offset + byteCount;
+
+        int vertexCount = state.vertexCount();
+        if (metalMode) {
+            SodiumTerrainMirror.ensureMetalQuadCapacity(vertexCount / 4);
+        } else {
+            TerrainMirror.ensureQuadCapacity(vertexCount / 4);
+        }
         draws.add(new Draw(offset, vertexCount / 4 * 6,
                 RenderSystem.getShaderTexture(0), kind,
                 new Matrix4f(RenderSystem.getModelViewMatrix()),
@@ -233,6 +280,55 @@ public final class ImmediateMirror {
 
     public static GpuBuffer arena() {
         return arenas[arenaIndex];
+    }
+
+    /** The current Metal arena slot as {buffer, contents, size}, or null. */
+    public static long[] metalArena() {
+        return metalArenas[arenaIndex];
+    }
+
+    /**
+     * The Metal mirror of a GL texture as {texture, width, height, clamp},
+     * mirroring it on first sight. Null when the texture cannot be read.
+     */
+    public static long[] metalTexture(int glId) {
+        long[] existing = metalTextures.get(glId);
+        if (existing != null) {
+            return existing;
+        }
+        int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        ByteBuffer pixels = null;
+        try {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, glId);
+            int wrap = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D,
+                    GL11.GL_TEXTURE_WRAP_S);
+            int width = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                    GL11.GL_TEXTURE_WIDTH);
+            int height = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                    GL11.GL_TEXTURE_HEIGHT);
+            if (width <= 0 || height <= 0) {
+                return null;
+            }
+            long texture = com.novacraftshader.metal.MetalBridge
+                    .createRgbaTexture(width, height);
+            if (texture == 0) {
+                return null;
+            }
+            pixels = MemoryUtil.memAlloc(width * height * 4);
+            GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA,
+                    GL11.GL_UNSIGNED_BYTE, pixels);
+            com.novacraftshader.metal.MetalBridge.textureUpload(texture,
+                    width, height, MemoryUtil.memAddress(pixels));
+            long[] entry = {texture, width, height,
+                    wrap != GL11.GL_REPEAT ? 1 : 0};
+            metalTextures.put(glId, entry);
+            return entry;
+        } finally {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+            if (pixels != null) {
+                MemoryUtil.memFree(pixels);
+            }
+        }
     }
 
     /**
@@ -291,6 +387,91 @@ public final class ImmediateMirror {
         if (frames % 60 == 0 && commands != null) {
             refreshTextures();
         }
+        if (metalMode) {
+            if (frames % 60 == 0) {
+                refreshMetalTextures();
+            }
+            int pending = metalRetired.size();
+            for (int i = 0; i < pending; i++) {
+                long[] entry = metalRetired.pollFirst();
+                if (entry[1] <= 1) {
+                    com.novacraftshader.metal.MetalBridge.release(entry[0]);
+                } else {
+                    entry[1]--;
+                    metalRetired.addLast(entry);
+                }
+            }
+        }
+    }
+
+    /**
+     * The Metal twin of {@link #refreshTextures}: re-read every mirrored GL
+     * texture so font atlases and animated sprites stay current; a size change
+     * means the GL name was recycled, so the entry drops for a lazy remake.
+     */
+    private static void refreshMetalTextures() {
+        List<Integer> stale = new ArrayList<>();
+        for (Map.Entry<Integer, long[]> entry : metalTextures.entrySet()) {
+            long[] mirrored = entry.getValue();
+            int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            try {
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, entry.getKey());
+                int width = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                        GL11.GL_TEXTURE_WIDTH);
+                int height = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                        GL11.GL_TEXTURE_HEIGHT);
+                if (width != mirrored[1] || height != mirrored[2]) {
+                    stale.add(entry.getKey());
+                    continue;
+                }
+                ByteBuffer pixels = MemoryUtil.memAlloc(width * height * 4);
+                try {
+                    GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA,
+                            GL11.GL_UNSIGNED_BYTE, pixels);
+                    com.novacraftshader.metal.MetalBridge.textureUpload(
+                            mirrored[0], width, height,
+                            MemoryUtil.memAddress(pixels));
+                } finally {
+                    MemoryUtil.memFree(pixels);
+                }
+            } finally {
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+            }
+        }
+        for (Integer id : stale) {
+            long[] removed = metalTextures.remove(id);
+            if (removed != null) {
+                metalRetired.addLast(new long[]{removed[0], METAL_RETIRE_FRAMES});
+            }
+        }
+    }
+
+    /** The current Metal arena slot with room for {@code more} bytes. */
+    private static long[] metalArenaFor(int more) {
+        long[] arena = metalArenas[arenaIndex];
+        long needed = arenaCursor + more;
+        if (arena != null && needed <= arena[2]) {
+            return arena;
+        }
+        long capacity = arena == null ? INITIAL_ARENA_BYTES : arena[2];
+        while (capacity < needed) {
+            capacity *= 2;
+        }
+        long grown = com.novacraftshader.metal.MetalBridge.createSharedBuffer(capacity);
+        if (grown == 0) {
+            return null;
+        }
+        long contents = com.novacraftshader.metal.MetalBridge.bufferContents(grown);
+        if (arena != null) {
+            if (arenaCursor > 0) {
+                MemoryUtil.memCopy(arena[1], contents, arenaCursor);
+            }
+            // Frames in flight may still read the old buffer; age it out.
+            metalRetired.addLast(new long[]{arena[0], METAL_RETIRE_FRAMES});
+        }
+        long[] entry = {grown, contents, capacity};
+        metalArenas[arenaIndex] = entry;
+        return entry;
     }
 
     private static final List<GpuImage> retiredImages = new ArrayList<>();

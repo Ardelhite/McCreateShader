@@ -68,8 +68,15 @@ public final class MetalPresenter {
     private int lightmapHeight;
     private java.nio.ByteBuffer lightmapScratch;
     private java.nio.ByteBuffer constants;
+    private final long[] immediatePipelines =
+            new long[com.novacraftshader.core.EntityPipeline.Kind.values().length];
+    private long depthDisabledState;
+    private long samplerRepeat;
+    private long samplerClamp;
+    private java.nio.ByteBuffer immediateConstants;
     private long frames;
     private long terrainBatchesLastFrame;
+    private long immediateDrawsLastFrame;
     private final float[] gridFloats = new float[SkyGrid.FLOAT_COUNT];
     private int layerWidth;
     private int layerHeight;
@@ -122,7 +129,9 @@ public final class MetalPresenter {
         report.put("presentedFrames", presented);
         report.put("skippedFrames", skipped);
         report.put("terrainBatchesLastFrame", terrainBatchesLastFrame);
+        report.put("immediateDrawsLastFrame", immediateDrawsLastFrame);
         report.put("sodiumTerrain", SodiumTerrainMirror.report());
+        report.put("immediate", ImmediateMirror.report());
         report.put("surfaceSize", initialized
                 ? Math.round(layerWidth * layerScale) + "x"
                         + Math.round(layerHeight * layerScale)
@@ -135,11 +144,21 @@ public final class MetalPresenter {
     public void close() {
         for (long handle : new long[]{depthTexture, sodiumOpaquePipeline,
                 sodiumTranslucentPipeline, depthWriteState, depthNoWriteState,
+                depthDisabledState, samplerRepeat, samplerClamp,
                 atlasTexture, lightmapTexture}) {
             if (handle != 0) {
                 MetalBridge.release(handle);
             }
         }
+        for (int i = 0; i < immediatePipelines.length; i++) {
+            if (immediatePipelines[i] != 0) {
+                MetalBridge.release(immediatePipelines[i]);
+                immediatePipelines[i] = 0;
+            }
+        }
+        depthDisabledState = 0;
+        samplerRepeat = 0;
+        samplerClamp = 0;
         depthTexture = 0;
         sodiumOpaquePipeline = 0;
         sodiumTranslucentPipeline = 0;
@@ -150,6 +169,10 @@ public final class MetalPresenter {
         if (constants != null) {
             MemoryUtil.memFree(constants);
             constants = null;
+        }
+        if (immediateConstants != null) {
+            MemoryUtil.memFree(immediateConstants);
+            immediateConstants = null;
         }
         if (atlasScratch != null) {
             MemoryUtil.memFree(atlasScratch);
@@ -245,14 +268,75 @@ public final class MetalPresenter {
         }
         MetalBridge.encodeSkyPass(context, skyPipeline, depthWriteState,
                 vertexBuffer, SkyGrid.VERTEX_COUNT);
-        encodeSodiumTerrain(context);
+        // The Vulkan graph's order: opaque terrain, then world entities so
+        // translucent water can veil them, then the rest (particles, GUI).
+        terrainBatchesLastFrame = 0;
+        immediateDrawsLastFrame = 0;
+        encodeSodiumTerrain(context, false);
+        encodeImmediate(context, true);
+        encodeSodiumTerrain(context, true);
+        encodeImmediate(context, false);
         MetalBridge.endFrame(context);
         return null;
     }
 
-    /** Replay the mirrored Sodium batches: opaque first, translucent after. */
-    private void encodeSodiumTerrain(long context) {
-        terrainBatchesLastFrame = 0;
+    /** Replay the immediate mirror: world entities first, the rest later. */
+    private void encodeImmediate(long context, boolean worldPhase) {
+        if (lightmapTexture == 0 || !ImmediateMirror.isMetalMode()) {
+            return;
+        }
+        java.util.List<ImmediateMirror.Draw> draws = ImmediateMirror.draws();
+        long[] arena = ImmediateMirror.metalArena();
+        long quadIndices = SodiumTerrainMirror.metalQuadIndexBuffer();
+        if (draws.isEmpty() || arena == null || quadIndices == 0) {
+            return;
+        }
+        org.joml.Matrix4f mvp = new org.joml.Matrix4f();
+        for (ImmediateMirror.Draw draw : draws) {
+            com.novacraftshader.core.EntityPipeline.Kind kind = draw.kind();
+            boolean isWorldEntity =
+                    kind == com.novacraftshader.core.EntityPipeline.Kind.ENTITY
+                    || kind == com.novacraftshader.core.EntityPipeline
+                            .Kind.ENTITY_TRANSLUCENT;
+            if (isWorldEntity != worldPhase) {
+                continue;
+            }
+            long texture = 0;
+            long sampler = 0;
+            if (kind != com.novacraftshader.core.EntityPipeline.Kind.GUI_COLOR) {
+                long[] mirrored = ImmediateMirror.metalTexture(draw.textureGlId());
+                if (mirrored == null) {
+                    continue;
+                }
+                texture = mirrored[0];
+                sampler = mirrored[3] != 0 ? samplerClamp : samplerRepeat;
+            }
+            mvp.set(METAL_CLIP_FIX).mul(draw.projection()).mul(draw.modelView());
+            mvp.get(0, immediateConstants);
+            immediateConstants.putFloat(64, draw.red())
+                    .putFloat(68, draw.green())
+                    .putFloat(72, draw.blue())
+                    .putFloat(76, draw.alpha());
+            MetalBridge.encodeImmediateDraw(context,
+                    immediatePipelines[kind.ordinal()], immediateDepthState(kind),
+                    arena[0], draw.arenaOffset(), quadIndices, draw.indexCount(),
+                    texture, lightmapTexture, sampler,
+                    MemoryUtil.memAddress(immediateConstants), 80);
+            immediateDrawsLastFrame++;
+        }
+    }
+
+    /** The same depth policy the Vulkan EntityPipeline bakes per kind. */
+    private long immediateDepthState(com.novacraftshader.core.EntityPipeline.Kind kind) {
+        return switch (kind) {
+            case ENTITY -> depthWriteState;
+            case ENTITY_TRANSLUCENT, PARTICLE -> depthNoWriteState;
+            default -> depthDisabledState;
+        };
+    }
+
+    /** Replay the mirrored Sodium batches for one phase. */
+    private void encodeSodiumTerrain(long context, boolean translucent) {
         if (atlasTexture == 0 || lightmapTexture == 0
                 || !SodiumTerrainMirror.isMetalMode()) {
             return;
@@ -264,46 +348,43 @@ public final class MetalPresenter {
             return;
         }
         org.joml.Matrix4f mvp = new org.joml.Matrix4f();
-        for (int phase = 0; phase < 2; phase++) {
-            boolean translucent = phase == 1;
-            long pipeline = translucent ? sodiumTranslucentPipeline
-                    : sodiumOpaquePipeline;
-            long depthState = translucent ? depthNoWriteState : depthWriteState;
-            for (SodiumTerrainMirror.RegionBatch batch : batches) {
-                if (batch.translucent() != translucent) {
-                    continue;
-                }
-                long[] arena = SodiumTerrainMirror.metalArena(batch.bufferHandle());
-                if (arena == null) {
-                    continue;
-                }
-                long indexBuffer = translucent
-                        ? indexArenaBuffer(batch.indexBufferHandle())
-                        : quadIndices;
-                if (indexBuffer == 0) {
-                    continue;
-                }
-                mvp.set(METAL_CLIP_FIX).mul(batch.projection()).mul(batch.modelView());
-                mvp.get(0, constants);
-                constants.putFloat(64, batch.offsetX())
-                        .putFloat(68, batch.offsetY())
-                        .putFloat(72, batch.offsetZ())
-                        .putFloat(76, 0f)
-                        .putFloat(80, batch.fogColor()[0])
-                        .putFloat(84, batch.fogColor()[1])
-                        .putFloat(88, batch.fogColor()[2])
-                        .putFloat(92, batch.fogColor()[3])
-                        .putFloat(96, batch.fogStart())
-                        .putFloat(100, batch.fogEnd())
-                        .putFloat(104, batch.fogShape())
-                        .putFloat(108, 0f);
-                MetalBridge.encodeSodiumBatch(context, pipeline, depthState,
-                        arena[0], indexBuffer, atlasTexture, lightmapTexture,
-                        MemoryUtil.memAddress(constants), 112,
-                        batch.indexCounts(), batch.firstIndices(),
-                        batch.baseVertices());
-                terrainBatchesLastFrame++;
+        long pipeline = translucent ? sodiumTranslucentPipeline
+                : sodiumOpaquePipeline;
+        long depthState = translucent ? depthNoWriteState : depthWriteState;
+        for (SodiumTerrainMirror.RegionBatch batch : batches) {
+            if (batch.translucent() != translucent) {
+                continue;
             }
+            long[] arena = SodiumTerrainMirror.metalArena(batch.bufferHandle());
+            if (arena == null) {
+                continue;
+            }
+            long indexBuffer = translucent
+                    ? indexArenaBuffer(batch.indexBufferHandle())
+                    : quadIndices;
+            if (indexBuffer == 0) {
+                continue;
+            }
+            mvp.set(METAL_CLIP_FIX).mul(batch.projection()).mul(batch.modelView());
+            mvp.get(0, constants);
+            constants.putFloat(64, batch.offsetX())
+                    .putFloat(68, batch.offsetY())
+                    .putFloat(72, batch.offsetZ())
+                    .putFloat(76, 0f)
+                    .putFloat(80, batch.fogColor()[0])
+                    .putFloat(84, batch.fogColor()[1])
+                    .putFloat(88, batch.fogColor()[2])
+                    .putFloat(92, batch.fogColor()[3])
+                    .putFloat(96, batch.fogStart())
+                    .putFloat(100, batch.fogEnd())
+                    .putFloat(104, batch.fogShape())
+                    .putFloat(108, 0f);
+            MetalBridge.encodeSodiumBatch(context, pipeline, depthState,
+                    arena[0], indexBuffer, atlasTexture, lightmapTexture,
+                    MemoryUtil.memAddress(constants), 112,
+                    batch.indexCounts(), batch.firstIndices(),
+                    batch.baseVertices());
+            terrainBatchesLastFrame++;
         }
     }
 
@@ -513,9 +594,22 @@ public final class MetalPresenter {
         if (sodiumOpaquePipeline == 0 || sodiumTranslucentPipeline == 0) {
             return "The Metal chunk pipelines did not compile; see the log.";
         }
-        depthWriteState = MetalBridge.createDepthState(true);
-        depthNoWriteState = MetalBridge.createDepthState(false);
+        depthWriteState = MetalBridge.createDepthState(true, true);
+        depthNoWriteState = MetalBridge.createDepthState(false, true);
+        depthDisabledState = MetalBridge.createDepthState(false, false);
+        for (com.novacraftshader.core.EntityPipeline.Kind kind
+                : com.novacraftshader.core.EntityPipeline.Kind.values()) {
+            immediatePipelines[kind.ordinal()] =
+                    MetalBridge.createImmediatePipeline(kind.ordinal());
+            if (immediatePipelines[kind.ordinal()] == 0) {
+                return "The Metal immediate pipeline for " + kind
+                        + " did not compile; see the log.";
+            }
+        }
+        samplerRepeat = MetalBridge.createSamplerState(false);
+        samplerClamp = MetalBridge.createSamplerState(true);
         constants = MemoryUtil.memAlloc(112);
+        immediateConstants = MemoryUtil.memAlloc(80);
 
         layerWidth = width;
         layerHeight = height;

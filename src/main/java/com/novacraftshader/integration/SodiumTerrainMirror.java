@@ -401,7 +401,7 @@ public final class SodiumTerrainMirror {
         return entry;
     }
 
-    private static void ensureMetalQuadCapacity(int quads) {
+    static void ensureMetalQuadCapacity(int quads) {
         if (quads <= metalQuadCapacity) {
             return;
         }

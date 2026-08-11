@@ -357,10 +357,14 @@ Java_com_novacraftshader_metal_MetalBridge_nCreateSodiumPipeline(JNIEnv *, jclas
 JNIEXPORT jlong JNICALL
 Java_com_novacraftshader_metal_MetalBridge_nCreateDepthState(JNIEnv *, jclass,
                                                              jlong deviceHandle,
-                                                             jboolean writeDepth) {
+                                                             jboolean writeDepth,
+                                                             jboolean testDepth) {
     id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)deviceHandle;
     MTLDepthStencilDescriptor *descriptor = [[MTLDepthStencilDescriptor alloc] init];
-    descriptor.depthCompareFunction = MTLCompareFunctionLess;
+    // Screen-space GUI ignores depth entirely: draw order is the stacking
+    // rule, exactly as in the Vulkan pipelines.
+    descriptor.depthCompareFunction = testDepth == JNI_TRUE
+            ? MTLCompareFunctionLess : MTLCompareFunctionAlways;
     descriptor.depthWriteEnabled = writeDepth == JNI_TRUE;
     id<MTLDepthStencilState> state =
             [device newDepthStencilStateWithDescriptor:descriptor];
@@ -482,6 +486,272 @@ Java_com_novacraftshader_metal_MetalBridge_nEncodeSodiumBatch(JNIEnv *env, jclas
     env->ReleaseIntArrayElements(indexCounts, counts, JNI_ABORT);
     env->ReleaseIntArrayElements(firstIndices, firsts, JNI_ABORT);
     env->ReleaseIntArrayElements(baseVertices, bases, JNI_ABORT);
+}
+
+// ---- Immediate-mode replay (entities, particles, text, GUI) ----
+//
+// Six vertex layouts share three fragment shadings, mirroring EntityPipeline
+// exactly: position/colour/UV/lightmap mean the same thing everywhere, only
+// the byte offsets differ, so each layout gets a small fetch function reading
+// the arena as raw bytes. The texture sampler is an encoder-set state (not a
+// constexpr) because wrap is per-texture, carried over from GL.
+
+static NSString *const kImmediateShader = @"#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct PushData { float4x4 mvp; float4 tint; };\n"
+        "struct VOut { float4 pos [[position]]; float4 color; float2 uv; };\n"
+        "static inline float3 sampleLight(texture2d<float> lightmap, ushort2 raw) {\n"
+        "    constexpr sampler ls(filter::linear, address::clamp_to_edge);\n"
+        "    float2 lc = clamp(float2(uint2(raw)) / 256.0, 0.03125, 0.96875);\n"
+        "    return lightmap.sample(ls, lc).rgb;\n"
+        "}\n"
+        // NEW_ENTITY, 36 bytes: pos@0 color@12 uv@16 (overlay@24) light@28.
+        "vertex VOut imm_entity(uint vid [[vertex_id]],\n"
+        "        device const uchar *verts [[buffer(0)]],\n"
+        "        constant PushData &push [[buffer(1)]],\n"
+        "        texture2d<float> lightmap [[texture(1)]]) {\n"
+        "    device const uchar *v = verts + vid * 36;\n"
+        "    float3 pos = float3(*(device const packed_float3 *)v);\n"
+        "    float4 color = float4(*(device const uchar4 *)(v + 12)) / 255.0;\n"
+        "    float2 uv = float2(*(device const packed_float2 *)(v + 16));\n"
+        "    ushort2 raw = ushort2(*(device const packed_ushort2 *)(v + 28));\n"
+        "    VOut out;\n"
+        "    out.pos = push.mvp * float4(pos, 1.0);\n"
+        "    out.color = float4(color.rgb * sampleLight(lightmap, raw), color.a)\n"
+        "            * push.tint;\n"
+        "    out.uv = uv;\n"
+        "    return out;\n"
+        "}\n"
+        // PARTICLE, 28 bytes: pos@0 uv@12 color@20 light@24.
+        "vertex VOut imm_particle(uint vid [[vertex_id]],\n"
+        "        device const uchar *verts [[buffer(0)]],\n"
+        "        constant PushData &push [[buffer(1)]],\n"
+        "        texture2d<float> lightmap [[texture(1)]]) {\n"
+        "    device const uchar *v = verts + vid * 28;\n"
+        "    float3 pos = float3(*(device const packed_float3 *)v);\n"
+        "    float2 uv = float2(*(device const packed_float2 *)(v + 12));\n"
+        "    float4 color = float4(*(device const uchar4 *)(v + 20)) / 255.0;\n"
+        "    ushort2 raw = ushort2(*(device const packed_ushort2 *)(v + 24));\n"
+        "    VOut out;\n"
+        "    out.pos = push.mvp * float4(pos, 1.0);\n"
+        "    out.color = float4(color.rgb * sampleLight(lightmap, raw), color.a)\n"
+        "            * push.tint;\n"
+        "    out.uv = uv;\n"
+        "    return out;\n"
+        "}\n"
+        // POSITION_COLOR_TEX_LIGHTMAP (text), 28 bytes: pos@0 color@12 uv@16 light@24.
+        "vertex VOut imm_text(uint vid [[vertex_id]],\n"
+        "        device const uchar *verts [[buffer(0)]],\n"
+        "        constant PushData &push [[buffer(1)]],\n"
+        "        texture2d<float> lightmap [[texture(1)]]) {\n"
+        "    device const uchar *v = verts + vid * 28;\n"
+        "    float3 pos = float3(*(device const packed_float3 *)v);\n"
+        "    float4 color = float4(*(device const uchar4 *)(v + 12)) / 255.0;\n"
+        "    float2 uv = float2(*(device const packed_float2 *)(v + 16));\n"
+        "    ushort2 raw = ushort2(*(device const packed_ushort2 *)(v + 24));\n"
+        "    VOut out;\n"
+        "    out.pos = push.mvp * float4(pos, 1.0);\n"
+        "    out.color = float4(color.rgb * sampleLight(lightmap, raw), color.a)\n"
+        "            * push.tint;\n"
+        "    out.uv = uv;\n"
+        "    return out;\n"
+        "}\n"
+        // POSITION_TEX_COLOR, 24 bytes: pos@0 uv@12 color@20. No lightmap.
+        "vertex VOut imm_gui_tex(uint vid [[vertex_id]],\n"
+        "        device const uchar *verts [[buffer(0)]],\n"
+        "        constant PushData &push [[buffer(1)]]) {\n"
+        "    device const uchar *v = verts + vid * 24;\n"
+        "    float3 pos = float3(*(device const packed_float3 *)v);\n"
+        "    float2 uv = float2(*(device const packed_float2 *)(v + 12));\n"
+        "    float4 color = float4(*(device const uchar4 *)(v + 20)) / 255.0;\n"
+        "    VOut out;\n"
+        "    out.pos = push.mvp * float4(pos, 1.0);\n"
+        "    out.color = color * push.tint;\n"
+        "    out.uv = uv;\n"
+        "    return out;\n"
+        "}\n"
+        // POSITION_COLOR, 16 bytes: pos@0 color@12. Flat fills.
+        "vertex VOut imm_gui_color(uint vid [[vertex_id]],\n"
+        "        device const uchar *verts [[buffer(0)]],\n"
+        "        constant PushData &push [[buffer(1)]]) {\n"
+        "    device const uchar *v = verts + vid * 16;\n"
+        "    float3 pos = float3(*(device const packed_float3 *)v);\n"
+        "    float4 color = float4(*(device const uchar4 *)(v + 12)) / 255.0;\n"
+        "    VOut out;\n"
+        "    out.pos = push.mvp * float4(pos, 1.0);\n"
+        "    out.color = color * push.tint;\n"
+        "    out.uv = float2(0.0);\n"
+        "    return out;\n"
+        "}\n"
+        // POSITION_TEX, 20 bytes: pos@0 uv@12. The tint is the whole colour.
+        "vertex VOut imm_gui_blit(uint vid [[vertex_id]],\n"
+        "        device const uchar *verts [[buffer(0)]],\n"
+        "        constant PushData &push [[buffer(1)]]) {\n"
+        "    device const uchar *v = verts + vid * 20;\n"
+        "    float3 pos = float3(*(device const packed_float3 *)v);\n"
+        "    float2 uv = float2(*(device const packed_float2 *)(v + 12));\n"
+        "    VOut out;\n"
+        "    out.pos = push.mvp * float4(pos, 1.0);\n"
+        "    out.color = push.tint;\n"
+        "    out.uv = uv;\n"
+        "    return out;\n"
+        "}\n"
+        "fragment float4 imm_frag_tex(VOut in [[stage_in]],\n"
+        "        texture2d<float> tex [[texture(0)]],\n"
+        "        sampler texSampler [[sampler(0)]]) {\n"
+        "    float4 texel = tex.sample(texSampler, in.uv);\n"
+        "    if (texel.a < 0.1) {\n"
+        "        discard_fragment();\n"
+        "    }\n"
+        "    return texel * in.color;\n"
+        "}\n"
+        "fragment float4 imm_frag_plain(VOut in [[stage_in]]) {\n"
+        "    return in.color;\n"
+        "}\n";
+
+// Kind ordinals follow EntityPipeline.Kind: 0 ENTITY, 1 ENTITY_TRANSLUCENT,
+// 2 PARTICLE, 3 TEXT, 4 GUI_TEX, 5 GUI_COLOR, 6 GUI_BLIT,
+// 7 GUI_BLIT_MULTIPLY, 8 GUI_BLIT_INVERT.
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nCreateImmediatePipeline(JNIEnv *, jclass,
+                                                                    jlong deviceHandle,
+                                                                    jint kind) {
+    @autoreleasepool {
+        id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)deviceHandle;
+        NSError *error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:kImmediateShader
+                                                      options:nil
+                                                        error:&error];
+        if (library == nil) {
+            NSLog(@"novacraftmetal: immediate shader failed: %@", error);
+            return 0;
+        }
+        NSString *vertexName;
+        switch (kind) {
+            case 0: case 1: vertexName = @"imm_entity"; break;
+            case 2: vertexName = @"imm_particle"; break;
+            case 3: vertexName = @"imm_text"; break;
+            case 4: vertexName = @"imm_gui_tex"; break;
+            case 5: vertexName = @"imm_gui_color"; break;
+            default: vertexName = @"imm_gui_blit"; break;
+        }
+        MTLRenderPipelineDescriptor *descriptor =
+                [[MTLRenderPipelineDescriptor alloc] init];
+        descriptor.vertexFunction = [library newFunctionWithName:vertexName];
+        descriptor.fragmentFunction = [library newFunctionWithName:
+                kind == 5 ? @"imm_frag_plain" : @"imm_frag_tex"];
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        if (kind != 0) {
+            descriptor.colorAttachments[0].blendingEnabled = YES;
+            if (kind == 7) {
+                // GL's vignette blend: dst * (1 - src).
+                descriptor.colorAttachments[0].sourceRGBBlendFactor =
+                        MTLBlendFactorZero;
+                descriptor.colorAttachments[0].destinationRGBBlendFactor =
+                        MTLBlendFactorOneMinusSourceColor;
+                descriptor.colorAttachments[0].sourceAlphaBlendFactor =
+                        MTLBlendFactorZero;
+                descriptor.colorAttachments[0].destinationAlphaBlendFactor =
+                        MTLBlendFactorOne;
+            } else if (kind == 8) {
+                // GL's crosshair blend: invert against the destination.
+                descriptor.colorAttachments[0].sourceRGBBlendFactor =
+                        MTLBlendFactorOneMinusDestinationColor;
+                descriptor.colorAttachments[0].destinationRGBBlendFactor =
+                        MTLBlendFactorOneMinusSourceColor;
+                descriptor.colorAttachments[0].sourceAlphaBlendFactor =
+                        MTLBlendFactorOne;
+                descriptor.colorAttachments[0].destinationAlphaBlendFactor =
+                        MTLBlendFactorZero;
+            } else {
+                descriptor.colorAttachments[0].sourceRGBBlendFactor =
+                        MTLBlendFactorSourceAlpha;
+                descriptor.colorAttachments[0].destinationRGBBlendFactor =
+                        MTLBlendFactorOneMinusSourceAlpha;
+                descriptor.colorAttachments[0].sourceAlphaBlendFactor =
+                        MTLBlendFactorOne;
+                descriptor.colorAttachments[0].destinationAlphaBlendFactor =
+                        MTLBlendFactorOneMinusSourceAlpha;
+            }
+        }
+        id<MTLRenderPipelineState> state =
+                [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        if (state == nil) {
+            NSLog(@"novacraftmetal: immediate pipeline %d failed: %@", kind, error);
+            return 0;
+        }
+        return (jlong)(__bridge_retained void *)state;
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nCreateSamplerState(JNIEnv *, jclass,
+                                                               jlong deviceHandle,
+                                                               jboolean clamp) {
+    id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)deviceHandle;
+    MTLSamplerDescriptor *descriptor = [[MTLSamplerDescriptor alloc] init];
+    descriptor.minFilter = MTLSamplerMinMagFilterNearest;
+    descriptor.magFilter = MTLSamplerMinMagFilterNearest;
+    // REPEAT is GL's default and rain depends on it; clamped textures (the
+    // entity shadow) get the clamped twin. Unified plan §7 lesson 4.
+    MTLSamplerAddressMode mode = clamp == JNI_TRUE
+            ? MTLSamplerAddressModeClampToEdge : MTLSamplerAddressModeRepeat;
+    descriptor.sAddressMode = mode;
+    descriptor.tAddressMode = mode;
+    id<MTLSamplerState> state = [device newSamplerStateWithDescriptor:descriptor];
+    return (jlong)(__bridge_retained void *)state;
+}
+
+// One immediate mesh: vertex bytes at an arena offset, quad indices from 0.
+JNIEXPORT void JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nEncodeImmediateDraw(JNIEnv *, jclass,
+                                                                jlong contextHandle,
+                                                                jlong pipelineHandle,
+                                                                jlong depthStateHandle,
+                                                                jlong vertexBufferHandle,
+                                                                jlong vertexOffset,
+                                                                jlong indexBufferHandle,
+                                                                jint indexCount,
+                                                                jlong textureHandle,
+                                                                jlong lightmapHandle,
+                                                                jlong samplerHandle,
+                                                                jlong constantsAddress,
+                                                                jint constantsBytes) {
+    NCFrameContext *context = (NCFrameContext *)contextHandle;
+    id<MTLRenderCommandEncoder> encoder =
+            (__bridge id<MTLRenderCommandEncoder>)context->encoder;
+    [encoder setRenderPipelineState:
+            (__bridge id<MTLRenderPipelineState>)(void *)pipelineHandle];
+    [encoder setDepthStencilState:
+            (__bridge id<MTLDepthStencilState>)(void *)depthStateHandle];
+    // GL draws these with culling off, and the terrain encode before this
+    // leaves cull-back set on the shared encoder.
+    [encoder setCullMode:MTLCullModeNone];
+    [encoder setVertexBuffer:(__bridge id<MTLBuffer>)(void *)vertexBufferHandle
+                      offset:(NSUInteger)vertexOffset
+                     atIndex:0];
+    [encoder setVertexBytes:(const void *)constantsAddress
+                     length:(NSUInteger)constantsBytes
+                    atIndex:1];
+    if (lightmapHandle != 0) {
+        [encoder setVertexTexture:(__bridge id<MTLTexture>)(void *)lightmapHandle
+                          atIndex:1];
+    }
+    if (textureHandle != 0) {
+        [encoder setFragmentTexture:(__bridge id<MTLTexture>)(void *)textureHandle
+                            atIndex:0];
+    }
+    if (samplerHandle != 0) {
+        [encoder setFragmentSamplerState:
+                (__bridge id<MTLSamplerState>)(void *)samplerHandle
+                                 atIndex:0];
+    }
+    [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                        indexCount:(NSUInteger)indexCount
+                         indexType:MTLIndexTypeUInt32
+                       indexBuffer:(__bridge id<MTLBuffer>)(void *)indexBufferHandle
+                 indexBufferOffset:0];
 }
 
 JNIEXPORT void JNICALL
