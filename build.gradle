@@ -68,6 +68,9 @@ neoForge {
             // Run with -Pwindow_vulkan=true.
             systemProperty 'novacraftshader.window.vulkan',
                     project.findProperty('window_vulkan') == 'true' ? 'true' : 'false'
+            // Pretend Vulkan is missing, to exercise degradation paths.
+            systemProperty 'novacraftshader.forceUnavailable',
+                    project.findProperty('force_unavailable') == 'true' ? 'true' : 'false'
         }
     }
 

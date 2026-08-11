@@ -38,8 +38,12 @@ public abstract class WindowMixin {
             remap = false)
     private void novacraftshader$requestNoApi(CallbackInfo ci) {
         // Overrides the GLFW_OPENGL_API the vanilla hints just set. Hints are
-        // global GLFW state, so last write before creation wins.
-        GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
+        // global GLFW state, so last write before creation wins. After a
+        // recorded failure this answers false and the window stays GL -- the
+        // launch-time OpenGL fallback.
+        if (VulkanWindowMode.beginWindowCreation()) {
+            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
+        }
     }
 
     @Redirect(method = "<init>", at = @At(value = "INVOKE",

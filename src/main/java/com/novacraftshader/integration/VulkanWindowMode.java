@@ -33,6 +33,11 @@ public final class VulkanWindowMode {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(VulkanWindowMode.class);
 
+    /** Written when the presenter dies; read before the next window creation. */
+    private static final java.nio.file.Path FAILURE_MARKER =
+            java.nio.file.Path.of("novacraftshader", "vulkan-window-failed");
+
+    private static boolean swapEnabled;
     private static long shadowWindow;
     private static long visibleWindow;
     private static volatile boolean vsyncRequested;
@@ -48,7 +53,49 @@ public final class VulkanWindowMode {
 
     /** Whether the swap actually happened: the game window has no GL context. */
     public static boolean isActive() {
-        return shadowWindow != 0;
+        return swapEnabled && shadowWindow != 0;
+    }
+
+    /**
+     * Decide at window creation whether to swap. The one launch after a
+     * recorded failure boots plain GL instead -- the restart fallback of the
+     * plan: a NO_API window cannot go back to GL while running, so the
+     * decision has to be made here, before the window exists. The marker is
+     * consumed, so the launch after the fallback tries Vulkan again.
+     */
+    public static boolean beginWindowCreation() {
+        if (!isRequested()) {
+            swapEnabled = false;
+            return false;
+        }
+        try {
+            if (java.nio.file.Files.exists(FAILURE_MARKER)) {
+                String reason = java.nio.file.Files.readString(FAILURE_MARKER);
+                java.nio.file.Files.delete(FAILURE_MARKER);
+                swapEnabled = false;
+                LOGGER.warn("Vulkan window mode fell back to OpenGL for this launch. "
+                        + "The previous attempt failed with: {}. The next launch will "
+                        + "try Vulkan again.", reason.strip());
+                return false;
+            }
+        } catch (java.io.IOException e) {
+            LOGGER.warn("Could not read the failure marker: {}", e.toString());
+        }
+        swapEnabled = true;
+        return true;
+    }
+
+    /** The presenter is dead; make the next launch boot on GL. */
+    public static void recordFailure(String reason) {
+        try {
+            java.nio.file.Files.createDirectories(FAILURE_MARKER.getParent());
+            java.nio.file.Files.writeString(FAILURE_MARKER,
+                    reason == null ? "unknown" : reason);
+            LOGGER.error("Recorded the Vulkan window failure; the next launch will "
+                    + "fall back to OpenGL.");
+        } catch (java.io.IOException e) {
+            LOGGER.error("Could not record the failure marker: {}", e.toString());
+        }
     }
 
     public static long shadowWindow() {
@@ -84,6 +131,11 @@ public final class VulkanWindowMode {
      */
     public static void installShadowContext(long gameWindow) {
         visibleWindow = gameWindow;
+        if (!swapEnabled) {
+            // Fallback launch: the window kept its GL context; use it.
+            GLFW.glfwMakeContextCurrent(gameWindow);
+            return;
+        }
 
         // The same context the vanilla hints ask for: 3.2 core,
         // forward-compatible -- macOS promotes it to 4.1, exactly as it does
@@ -120,7 +172,9 @@ public final class VulkanWindowMode {
      */
     public static void setVsyncRequested(boolean vsync) {
         vsyncRequested = vsync;
-        GLFW.glfwSwapInterval(0);
+        // On a fallback launch the game window's own context is current and
+        // vsync belongs to it as usual.
+        GLFW.glfwSwapInterval(!swapEnabled && vsync ? 1 : 0);
     }
 
     /**
@@ -131,6 +185,10 @@ public final class VulkanWindowMode {
      */
     public static void flip(long gameWindow) {
         flips++;
+        if (!swapEnabled) {
+            GLFW.glfwSwapBuffers(gameWindow);
+            return;
+        }
         if (shadowWindow != 0) {
             GLFW.glfwSwapBuffers(shadowWindow);
         }

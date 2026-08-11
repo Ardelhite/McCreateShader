@@ -148,6 +148,7 @@ public final class WindowVulkanPresenter {
             LOGGER.error("Window presenter: {} consecutive failures, last: {}. "
                     + "The window will stop updating; the game itself keeps running "
                     + "on the shadow GL context.", FAILURE_LIMIT, failure);
+            VulkanWindowMode.recordFailure(failure);
         }
     }
 
