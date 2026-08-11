@@ -81,9 +81,9 @@ public final class WindowVulkanPresenter {
     private GraphicsPipeline pipeline;
     private TerrainPipeline terrainPipeline;
     private TerrainPipeline translucentPipeline;
-    private com.novacraftshader.core.EntityPipeline entityPipeline;
-    private com.novacraftshader.core.EntityPipeline entityBlendPipeline;
-    private com.novacraftshader.core.EntityPipeline particlePipeline;
+    private final java.util.EnumMap<com.novacraftshader.core.EntityPipeline.Kind,
+            com.novacraftshader.core.EntityPipeline> immediatePipelines =
+            new java.util.EnumMap<>(com.novacraftshader.core.EntityPipeline.Kind.class);
     private ByteBuffer entityPushScratch;
     private long entityDrawsLastFrame;
     private boolean atlasBound;
@@ -224,18 +224,10 @@ public final class WindowVulkanPresenter {
             vertexScratch = null;
         }
         ImmediateMirror.setPipeline(null);
-        if (particlePipeline != null) {
-            particlePipeline.close();
-            particlePipeline = null;
+        for (com.novacraftshader.core.EntityPipeline pipeline : immediatePipelines.values()) {
+            pipeline.close();
         }
-        if (entityBlendPipeline != null) {
-            entityBlendPipeline.close();
-            entityBlendPipeline = null;
-        }
-        if (entityPipeline != null) {
-            entityPipeline.close();
-            entityPipeline = null;
-        }
+        immediatePipelines.clear();
         if (translucentPipeline != null) {
             translucentPipeline.close();
             translucentPipeline = null;
@@ -429,7 +421,7 @@ public final class WindowVulkanPresenter {
      */
     private void recordEntities(org.lwjgl.vulkan.VkCommandBuffer commandBuffer) {
         entityDrawsLastFrame = 0;
-        if (entityPipeline == null || !ImmediateMirror.isInstalled()) {
+        if (immediatePipelines.isEmpty() || !ImmediateMirror.isInstalled()) {
             return;
         }
         java.util.List<ImmediateMirror.Draw> draws = ImmediateMirror.draws();
@@ -442,13 +434,16 @@ public final class WindowVulkanPresenter {
         org.joml.Matrix4f mvp = new org.joml.Matrix4f();
         com.novacraftshader.core.EntityPipeline bound = null;
         for (ImmediateMirror.Draw draw : draws) {
-            long textureSet = ImmediateMirror.textureSet(draw.textureGlId());
+            boolean needsTexture =
+                    draw.kind() != com.novacraftshader.core.EntityPipeline.Kind.GUI_COLOR;
+            long textureSet = needsTexture
+                    ? ImmediateMirror.textureSet(draw.textureGlId())
+                    : ImmediateMirror.anyTextureSet();
             if (textureSet == VK10.VK_NULL_HANDLE) {
                 continue;
             }
-            com.novacraftshader.core.EntityPipeline wanted = draw.particle()
-                    ? particlePipeline
-                    : (draw.blend() ? entityBlendPipeline : entityPipeline);
+            com.novacraftshader.core.EntityPipeline wanted =
+                    immediatePipelines.get(draw.kind());
             if (wanted != bound) {
                 wanted.bind(commandBuffer);
                 bound = wanted;
@@ -657,24 +652,18 @@ public final class WindowVulkanPresenter {
         if (translucentPipeline == null) {
             return "Translucent pipeline creation failed.";
         }
-        entityPipeline = com.novacraftshader.core.EntityPipeline.create(
-                context, device, target, context.pipelineCacheHandle());
-        if (entityPipeline == null) {
-            return "Entity pipeline creation failed.";
+        for (com.novacraftshader.core.EntityPipeline.Kind kind
+                : com.novacraftshader.core.EntityPipeline.Kind.values()) {
+            com.novacraftshader.core.EntityPipeline created =
+                    com.novacraftshader.core.EntityPipeline.create(
+                            context, device, target, context.pipelineCacheHandle(), kind);
+            if (created == null) {
+                return "Immediate pipeline creation failed for " + kind + ".";
+            }
+            immediatePipelines.put(kind, created);
         }
-        entityBlendPipeline = com.novacraftshader.core.EntityPipeline.create(
-                context, device, target, context.pipelineCacheHandle(),
-                com.novacraftshader.core.EntityPipeline.Kind.ENTITY_TRANSLUCENT);
-        if (entityBlendPipeline == null) {
-            return "Translucent entity pipeline creation failed.";
-        }
-        particlePipeline = com.novacraftshader.core.EntityPipeline.create(
-                context, device, target, context.pipelineCacheHandle(),
-                com.novacraftshader.core.EntityPipeline.Kind.PARTICLE);
-        if (particlePipeline == null) {
-            return "Particle pipeline creation failed.";
-        }
-        ImmediateMirror.setPipeline(entityPipeline);
+        ImmediateMirror.setPipeline(immediatePipelines.get(
+                com.novacraftshader.core.EntityPipeline.Kind.ENTITY));
         if (entityPushScratch == null) {
             entityPushScratch = MemoryUtil.memAlloc(
                     com.novacraftshader.core.EntityPipeline.PUSH_CONSTANT_BYTES);

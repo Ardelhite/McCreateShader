@@ -13,6 +13,7 @@ import com.novacraftshader.core.LogicalDevice;
 import com.novacraftshader.core.VulkanContext;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VK10;
@@ -59,8 +60,8 @@ public final class ImmediateMirror {
     private static final long INITIAL_ARENA_BYTES = 1 << 20;
 
     /** One recorded immediate draw. */
-    record Draw(long arenaOffset, int indexCount, int textureGlId, boolean particle,
-                boolean blend, Matrix4f modelView, Matrix4f projection,
+    record Draw(long arenaOffset, int indexCount, int textureGlId,
+                EntityPipeline.Kind kind, Matrix4f modelView, Matrix4f projection,
                 float red, float green, float blue, float alpha) {}
 
     private record MirroredTexture(GpuImage image, boolean clamp, long descriptorSet) {}
@@ -77,6 +78,7 @@ public final class ImmediateMirror {
     private static final Map<Integer, MirroredTexture> textures = new HashMap<>();
     private static EntityPipeline pipelineForSets;
 
+    private static long frames;
     private static long capturedMeshes;
     private static long skippedMeshes;
     private static long droppedForSpace;
@@ -141,9 +143,26 @@ public final class ImmediateMirror {
             return;
         }
         MeshData.DrawState state = mesh.drawState();
-        boolean particle = state.format() == DefaultVertexFormat.PARTICLE;
-        if ((!particle && state.format() != DefaultVertexFormat.NEW_ENTITY)
-                || state.mode() != VertexFormat.Mode.QUADS) {
+        VertexFormat format = state.format();
+        EntityPipeline.Kind kind;
+        if (format == DefaultVertexFormat.NEW_ENTITY) {
+            // Resolved to the blended variant below once GL state is read.
+            kind = EntityPipeline.Kind.ENTITY;
+        } else if (format == DefaultVertexFormat.PARTICLE) {
+            kind = EntityPipeline.Kind.PARTICLE;
+        } else if (format == DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP) {
+            kind = EntityPipeline.Kind.TEXT;
+        } else if (format == DefaultVertexFormat.POSITION_TEX_COLOR) {
+            kind = EntityPipeline.Kind.GUI_TEX;
+        } else if (format == DefaultVertexFormat.POSITION_COLOR) {
+            kind = EntityPipeline.Kind.GUI_COLOR;
+        } else if (format == DefaultVertexFormat.POSITION_TEX) {
+            kind = EntityPipeline.Kind.GUI_BLIT;
+        } else {
+            skippedMeshes++;
+            return;
+        }
+        if (state.mode() != VertexFormat.Mode.QUADS) {
             skippedMeshes++;
             return;
         }
@@ -168,9 +187,24 @@ public final class ImmediateMirror {
         float[] color = RenderSystem.getShaderColor();
         // The GL blend toggle at this instant is the render type's word on
         // translucency: entity shadows and ghostly mobs draw with it on.
+        boolean blendOn = GL11.glIsEnabled(GL11.GL_BLEND);
+        if (blendOn) {
+            // Only the standard alpha equation is replicated. The vignette and
+            // crosshair use multiplicative/inverting functions; drawing those
+            // with alpha blending paints the screen black, so they are skipped
+            // until dedicated pipeline variants exist.
+            int srcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
+            int dstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
+            if (srcRgb != GL11.GL_SRC_ALPHA || dstRgb != GL11.GL_ONE_MINUS_SRC_ALPHA) {
+                skippedMeshes++;
+                return;
+            }
+        }
+        if (kind == EntityPipeline.Kind.ENTITY && blendOn) {
+            kind = EntityPipeline.Kind.ENTITY_TRANSLUCENT;
+        }
         draws.add(new Draw(offset, vertexCount / 4 * 6,
-                RenderSystem.getShaderTexture(0), particle,
-                GL11.glIsEnabled(GL11.GL_BLEND),
+                RenderSystem.getShaderTexture(0), kind,
                 new Matrix4f(RenderSystem.getModelViewMatrix()),
                 new Matrix4f(RenderSystem.getProjectionMatrix()),
                 color[0], color[1], color[2], color[3]));
@@ -217,11 +251,101 @@ public final class ImmediateMirror {
         return set;
     }
 
+    /**
+     * Any registered set, for pipelines whose shader ignores the texture --
+     * the descriptor slot still wants a valid set bound.
+     */
+    public static long anyTextureSet() {
+        for (MirroredTexture texture : textures.values()) {
+            if (texture.descriptorSet() != VK10.VK_NULL_HANDLE) {
+                return texture.descriptorSet();
+            }
+        }
+        return VK10.VK_NULL_HANDLE;
+    }
+
     /** Rotate the arena and forget the frame. Presenter calls after present. */
     public static void endFrame() {
         draws.clear();
         arenaIndex = (arenaIndex + 1) % ARENA_SLOTS;
         arenaCursor = 0;
+        // Font atlases and GUI sprite sheets grow and change on the GL side
+        // after the first mirror -- glyphs appear as they are first typed. A
+        // periodic re-read keeps the copies from fossilising; size changes
+        // (a reallocated font texture) invalidate the entry for a lazy remake.
+        frames++;
+        if (frames % 60 == 0 && commands != null) {
+            refreshTextures();
+        }
+    }
+
+    private static void refreshTextures() {
+        for (Map.Entry<Integer, MirroredTexture> entry : textures.entrySet()) {
+            MirroredTexture mirrored = entry.getValue();
+            int glId = entry.getKey();
+            int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            try {
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, glId);
+                int width = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                        GL11.GL_TEXTURE_WIDTH);
+                int height = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                        GL11.GL_TEXTURE_HEIGHT);
+                if (width != mirrored.image().width()
+                        || height != mirrored.image().height()) {
+                    continue;
+                }
+                ByteBuffer pixels = MemoryUtil.memAlloc(width * height * 4);
+                try {
+                    GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA,
+                            GL11.GL_UNSIGNED_BYTE, pixels);
+                    copyInto(mirrored.image(), pixels, width, height);
+                } finally {
+                    MemoryUtil.memFree(pixels);
+                }
+            } finally {
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+            }
+        }
+    }
+
+    private static void copyInto(GpuImage image, ByteBuffer pixels, int width, int height) {
+        LogicalDevice device = context.computeDevice();
+        GpuBuffer staging = GpuBuffer.create(device, allocator, (long) width * height * 4,
+                VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, DeviceMemory.Use.HOST_UPLOAD);
+        if (staging == null) {
+            return;
+        }
+        try {
+            if (staging.write(pixels.duplicate().clear()) != null) {
+                return;
+            }
+            commands.submit(commandBuffer -> {
+                image.transition(commandBuffer,
+                        VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_ACCESS_SHADER_READ_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+                    region.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
+                    region.get(0).imageSubresource()
+                            .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                            .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                    region.get(0).imageOffset().set(0, 0, 0);
+                    region.get(0).imageExtent().set(width, height, 1);
+                    VK10.vkCmdCopyBufferToImage(commandBuffer, staging.handle(),
+                            image.handle(), VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            region);
+                }
+                image.transition(commandBuffer,
+                        VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT);
+            });
+        } finally {
+            staging.close();
+        }
     }
 
     /** For the TestController. */

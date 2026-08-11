@@ -70,7 +70,15 @@ public final class EntityPipeline implements AutoCloseable {
         /** NEW_ENTITY drawn while GL blending was on: shadows, ghosts. */
         ENTITY_TRANSLUCENT,
         /** PARTICLE: 28 bytes, alpha blended, no depth writes. */
-        PARTICLE
+        PARTICLE,
+        /** POSITION_COLOR_TEX_LIGHTMAP: text glyphs. Screen space, no depth. */
+        TEXT,
+        /** POSITION_TEX_COLOR: textured GUI quads. Screen space, no depth. */
+        GUI_TEX,
+        /** POSITION_COLOR: flat GUI fills. No texture, screen space. */
+        GUI_COLOR,
+        /** POSITION_TEX: GUI blits (hotbar, icons). Tint is the only colour. */
+        GUI_BLIT
     }
 
     /** mat4 MVP + vec4 tint, column-major then rgba. */
@@ -123,6 +131,83 @@ public final class EntityPipeline implements AutoCloseable {
             }
             """;
 
+    /** For formats without a lightmap: textured GUI quads. */
+    private static final String VERTEX_SHADER_NOLIGHT = """
+            #version 450
+
+            layout(push_constant) uniform PushData {
+                mat4 mvp;
+                vec4 tint;
+            } push;
+
+            layout(location = 0) in vec3 inPosition;
+            layout(location = 1) in vec4 inColor;
+            layout(location = 2) in vec2 inUv;
+
+            layout(location = 0) out vec4 fragColor;
+            layout(location = 1) out vec2 fragUv;
+
+            void main() {
+                gl_Position = push.mvp * vec4(inPosition, 1.0);
+                fragColor = inColor * push.tint;
+                fragUv = inUv;
+            }
+            """;
+
+    /** For POSITION_COLOR: flat fills, no texture at all. */
+    private static final String VERTEX_SHADER_PLAIN = """
+            #version 450
+
+            layout(push_constant) uniform PushData {
+                mat4 mvp;
+                vec4 tint;
+            } push;
+
+            layout(location = 0) in vec3 inPosition;
+            layout(location = 1) in vec4 inColor;
+
+            layout(location = 0) out vec4 fragColor;
+
+            void main() {
+                gl_Position = push.mvp * vec4(inPosition, 1.0);
+                fragColor = inColor * push.tint;
+            }
+            """;
+
+    /** For POSITION_TEX: position and UV only; the tint carries the colour. */
+    private static final String VERTEX_SHADER_BLIT = """
+            #version 450
+
+            layout(push_constant) uniform PushData {
+                mat4 mvp;
+                vec4 tint;
+            } push;
+
+            layout(location = 0) in vec3 inPosition;
+            layout(location = 2) in vec2 inUv;
+
+            layout(location = 0) out vec4 fragColor;
+            layout(location = 1) out vec2 fragUv;
+
+            void main() {
+                gl_Position = push.mvp * vec4(inPosition, 1.0);
+                fragColor = push.tint;
+                fragUv = inUv;
+            }
+            """;
+
+    private static final String FRAGMENT_SHADER_PLAIN = """
+            #version 450
+
+            layout(location = 0) in vec4 fragColor;
+
+            layout(location = 0) out vec4 outColor;
+
+            void main() {
+                outColor = fragColor;
+            }
+            """;
+
     private final LogicalDevice device;
     private final long descriptorSetLayout;
     private final long descriptorPool;
@@ -158,10 +243,18 @@ public final class EntityPipeline implements AutoCloseable {
             LOGGER.error("The shader compiler is unavailable");
             return null;
         }
-        long vertexModule = compileModule(compiler, device, VERTEX_SHADER,
-                Shaderc.shaderc_vertex_shader, "entity.vert");
-        long fragmentModule = compileModule(compiler, device, FRAGMENT_SHADER,
-                Shaderc.shaderc_fragment_shader, "entity.frag");
+        String vertexSource = switch (kind) {
+            case GUI_COLOR -> VERTEX_SHADER_PLAIN;
+            case GUI_TEX -> VERTEX_SHADER_NOLIGHT;
+            case GUI_BLIT -> VERTEX_SHADER_BLIT;
+            default -> VERTEX_SHADER;
+        };
+        String fragmentSource = kind == Kind.GUI_COLOR
+                ? FRAGMENT_SHADER_PLAIN : FRAGMENT_SHADER;
+        long vertexModule = compileModule(compiler, device, vertexSource,
+                Shaderc.shaderc_vertex_shader, "immediate-" + kind + ".vert");
+        long fragmentModule = compileModule(compiler, device, fragmentSource,
+                Shaderc.shaderc_fragment_shader, "immediate-" + kind + ".frag");
         if (vertexModule == VK10.VK_NULL_HANDLE || fragmentModule == VK10.VK_NULL_HANDLE) {
             destroyModules(device, vertexModule, fragmentModule);
             return null;
@@ -371,8 +464,12 @@ public final class EntityPipeline implements AutoCloseable {
                                        long pipelineCache, MemoryStack stack,
                                        long vertexModule, long fragmentModule,
                                        long layout, Kind kind) {
-        boolean particle = kind == Kind.PARTICLE;
         boolean blended = kind != Kind.ENTITY;
+        // Screen-space kinds ignore the depth buffer entirely: vanilla clears
+        // depth before the GUI, and inside the shared pass draw order is the
+        // stacking rule.
+        boolean screenSpace = kind == Kind.TEXT || kind == Kind.GUI_TEX
+                || kind == Kind.GUI_COLOR || kind == Kind.GUI_BLIT;
         VkPipelineShaderStageCreateInfo.Buffer stages =
                 VkPipelineShaderStageCreateInfo.calloc(2, stack);
         stages.get(0)
@@ -386,25 +483,45 @@ public final class EntityPipeline implements AutoCloseable {
                 .module(fragmentModule)
                 .pName(stack.UTF8("main"));
 
+        // The same semantics at each format's own offsets.
+        int stride;
+        int colorOffset = -1;
+        int uvOffset = -1;
+        int lightOffset = -1;
+        switch (kind) {
+            case PARTICLE -> { stride = 28; uvOffset = 12; colorOffset = 20; lightOffset = 24; }
+            case TEXT -> { stride = 28; colorOffset = 12; uvOffset = 16; lightOffset = 24; }
+            case GUI_TEX -> { stride = 24; uvOffset = 12; colorOffset = 20; }
+            case GUI_COLOR -> { stride = 16; colorOffset = 12; }
+            case GUI_BLIT -> { stride = 20; uvOffset = 12; }
+            default -> { stride = VERTEX_STRIDE; colorOffset = 12; uvOffset = 16; lightOffset = 28; }
+        }
         VkVertexInputBindingDescription.Buffer binding =
                 VkVertexInputBindingDescription.calloc(1, stack);
-        binding.get(0).binding(0).stride(particle ? 28 : VERTEX_STRIDE)
+        binding.get(0).binding(0).stride(stride)
                 .inputRate(VK10.VK_VERTEX_INPUT_RATE_VERTEX);
 
-        // The same semantics at different offsets. NEW_ENTITY: position,
-        // colour, atlas UV, overlay UV (ignored), lightmap UV, normal
-        // (ignored) + padding. PARTICLE: position, atlas UV, colour,
-        // lightmap UV.
+        int attributeCount = 1 + (colorOffset >= 0 ? 1 : 0)
+                + (uvOffset >= 0 ? 1 : 0) + (lightOffset >= 0 ? 1 : 0);
         VkVertexInputAttributeDescription.Buffer attributes =
-                VkVertexInputAttributeDescription.calloc(4, stack);
+                VkVertexInputAttributeDescription.calloc(attributeCount, stack);
         attributes.get(0).location(0).binding(0)
                 .format(VK10.VK_FORMAT_R32G32B32_SFLOAT).offset(0);
-        attributes.get(1).location(1).binding(0)
-                .format(VK10.VK_FORMAT_R8G8B8A8_UNORM).offset(particle ? 20 : 12);
-        attributes.get(2).location(2).binding(0)
-                .format(VK10.VK_FORMAT_R32G32_SFLOAT).offset(particle ? 12 : 16);
-        attributes.get(3).location(3).binding(0)
-                .format(VK10.VK_FORMAT_R16G16_UINT).offset(particle ? 24 : 28);
+        int slot = 1;
+        if (colorOffset >= 0) {
+            attributes.get(slot).location(1).binding(0)
+                    .format(VK10.VK_FORMAT_R8G8B8A8_UNORM).offset(colorOffset);
+            slot++;
+        }
+        if (uvOffset >= 0) {
+            attributes.get(slot).location(2).binding(0)
+                    .format(VK10.VK_FORMAT_R32G32_SFLOAT).offset(uvOffset);
+            slot++;
+        }
+        if (lightOffset >= 0) {
+            attributes.get(slot).location(3).binding(0)
+                    .format(VK10.VK_FORMAT_R16G16_UINT).offset(lightOffset);
+        }
 
         VkPipelineVertexInputStateCreateInfo vertexInput =
                 VkPipelineVertexInputStateCreateInfo.calloc(stack)
@@ -446,8 +563,8 @@ public final class EntityPipeline implements AutoCloseable {
         VkPipelineDepthStencilStateCreateInfo depthStencil =
                 VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
-                        .depthTestEnable(true)
-                        .depthWriteEnable(!blended)
+                        .depthTestEnable(!screenSpace)
+                        .depthWriteEnable(!blended && !screenSpace)
                         .depthCompareOp(VK10.VK_COMPARE_OP_LESS);
 
         VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
