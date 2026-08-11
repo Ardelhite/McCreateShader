@@ -59,6 +59,18 @@ public final class EntityPipeline implements AutoCloseable {
     /** DefaultVertexFormat.NEW_ENTITY. */
     public static final int VERTEX_STRIDE = 36;
 
+    /**
+     * Which immediate format the pipeline consumes. The shader is shared --
+     * position, colour, UV and lightmap mean the same thing in both -- only
+     * the byte layout and the blend state differ.
+     */
+    public enum Kind {
+        /** NEW_ENTITY: 36 bytes, opaque with alpha discard. */
+        ENTITY,
+        /** PARTICLE: 28 bytes, alpha blended, no depth writes. */
+        PARTICLE
+    }
+
     /** mat4 MVP + vec4 tint, column-major then rgba. */
     public static final int PUSH_CONSTANT_BYTES = 80;
 
@@ -129,6 +141,13 @@ public final class EntityPipeline implements AutoCloseable {
     /** Build the pipeline against a target. Compiles its own shaders. */
     public static EntityPipeline create(VulkanContext context, LogicalDevice device,
                                         RenderTarget target, long pipelineCache) {
+        return create(context, device, target, pipelineCache, Kind.ENTITY);
+    }
+
+    /** Build the pipeline for one immediate format. */
+    public static EntityPipeline create(VulkanContext context, LogicalDevice device,
+                                        RenderTarget target, long pipelineCache,
+                                        Kind kind) {
         ShaderCompiler compiler = context.shaderCompiler();
         if (compiler == null) {
             LOGGER.error("The shader compiler is unavailable");
@@ -224,7 +243,7 @@ public final class EntityPipeline implements AutoCloseable {
             long layout = handle.get(0);
 
             long pipeline = createPipeline(device, target, pipelineCache, stack,
-                    vertexModule, fragmentModule, layout);
+                    vertexModule, fragmentModule, layout, kind);
             destroyModules(device, vertexModule, fragmentModule);
             if (pipeline == VK10.VK_NULL_HANDLE) {
                 VK10.vkDestroyPipelineLayout(device.device(), layout, null);
@@ -317,7 +336,8 @@ public final class EntityPipeline implements AutoCloseable {
     private static long createPipeline(LogicalDevice device, RenderTarget target,
                                        long pipelineCache, MemoryStack stack,
                                        long vertexModule, long fragmentModule,
-                                       long layout) {
+                                       long layout, Kind kind) {
+        boolean particle = kind == Kind.PARTICLE;
         VkPipelineShaderStageCreateInfo.Buffer stages =
                 VkPipelineShaderStageCreateInfo.calloc(2, stack);
         stages.get(0)
@@ -333,21 +353,23 @@ public final class EntityPipeline implements AutoCloseable {
 
         VkVertexInputBindingDescription.Buffer binding =
                 VkVertexInputBindingDescription.calloc(1, stack);
-        binding.get(0).binding(0).stride(VERTEX_STRIDE)
+        binding.get(0).binding(0).stride(particle ? 28 : VERTEX_STRIDE)
                 .inputRate(VK10.VK_VERTEX_INPUT_RATE_VERTEX);
 
-        // NEW_ENTITY: position, colour, atlas UV, overlay UV (ignored),
-        // lightmap UV, normal (ignored) + padding.
+        // The same semantics at different offsets. NEW_ENTITY: position,
+        // colour, atlas UV, overlay UV (ignored), lightmap UV, normal
+        // (ignored) + padding. PARTICLE: position, atlas UV, colour,
+        // lightmap UV.
         VkVertexInputAttributeDescription.Buffer attributes =
                 VkVertexInputAttributeDescription.calloc(4, stack);
         attributes.get(0).location(0).binding(0)
                 .format(VK10.VK_FORMAT_R32G32B32_SFLOAT).offset(0);
         attributes.get(1).location(1).binding(0)
-                .format(VK10.VK_FORMAT_R8G8B8A8_UNORM).offset(12);
+                .format(VK10.VK_FORMAT_R8G8B8A8_UNORM).offset(particle ? 20 : 12);
         attributes.get(2).location(2).binding(0)
-                .format(VK10.VK_FORMAT_R32G32_SFLOAT).offset(16);
+                .format(VK10.VK_FORMAT_R32G32_SFLOAT).offset(particle ? 12 : 16);
         attributes.get(3).location(3).binding(0)
-                .format(VK10.VK_FORMAT_R16G16_UINT).offset(28);
+                .format(VK10.VK_FORMAT_R16G16_UINT).offset(particle ? 24 : 28);
 
         VkPipelineVertexInputStateCreateInfo vertexInput =
                 VkPipelineVertexInputStateCreateInfo.calloc(stack)
@@ -390,17 +412,26 @@ public final class EntityPipeline implements AutoCloseable {
                 VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                         .depthTestEnable(true)
-                        .depthWriteEnable(true)
+                        .depthWriteEnable(!particle)
                         .depthCompareOp(VK10.VK_COMPARE_OP_LESS);
 
         VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
                 VkPipelineColorBlendAttachmentState.calloc(1, stack);
         blendAttachment.get(0)
-                .blendEnable(false)
+                .blendEnable(particle)
                 .colorWriteMask(VK10.VK_COLOR_COMPONENT_R_BIT
                         | VK10.VK_COLOR_COMPONENT_G_BIT
                         | VK10.VK_COLOR_COMPONENT_B_BIT
                         | VK10.VK_COLOR_COMPONENT_A_BIT);
+        if (particle) {
+            blendAttachment.get(0)
+                    .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
+                    .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                    .colorBlendOp(VK10.VK_BLEND_OP_ADD)
+                    .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
+                    .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                    .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
+        }
         VkPipelineColorBlendStateCreateInfo colorBlend =
                 VkPipelineColorBlendStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)

@@ -59,7 +59,7 @@ public final class ImmediateMirror {
     private static final long INITIAL_ARENA_BYTES = 1 << 20;
 
     /** One recorded immediate draw. */
-    record Draw(long arenaOffset, int indexCount, int textureGlId,
+    record Draw(long arenaOffset, int indexCount, int textureGlId, boolean particle,
                 Matrix4f modelView, Matrix4f projection,
                 float red, float green, float blue, float alpha) {}
 
@@ -141,7 +141,8 @@ public final class ImmediateMirror {
             return;
         }
         MeshData.DrawState state = mesh.drawState();
-        if (state.format() != DefaultVertexFormat.NEW_ENTITY
+        boolean particle = state.format() == DefaultVertexFormat.PARTICLE;
+        if ((!particle && state.format() != DefaultVertexFormat.NEW_ENTITY)
                 || state.mode() != VertexFormat.Mode.QUADS) {
             skippedMeshes++;
             return;
@@ -166,7 +167,7 @@ public final class ImmediateMirror {
 
         float[] color = RenderSystem.getShaderColor();
         draws.add(new Draw(offset, vertexCount / 4 * 6,
-                RenderSystem.getShaderTexture(0),
+                RenderSystem.getShaderTexture(0), particle,
                 new Matrix4f(RenderSystem.getModelViewMatrix()),
                 new Matrix4f(RenderSystem.getProjectionMatrix()),
                 color[0], color[1], color[2], color[3]));

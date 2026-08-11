@@ -82,6 +82,7 @@ public final class WindowVulkanPresenter {
     private TerrainPipeline terrainPipeline;
     private TerrainPipeline translucentPipeline;
     private com.novacraftshader.core.EntityPipeline entityPipeline;
+    private com.novacraftshader.core.EntityPipeline particlePipeline;
     private ByteBuffer entityPushScratch;
     private long entityDrawsLastFrame;
     private boolean atlasBound;
@@ -222,6 +223,10 @@ public final class WindowVulkanPresenter {
             vertexScratch = null;
         }
         ImmediateMirror.setPipeline(null);
+        if (particlePipeline != null) {
+            particlePipeline.close();
+            particlePipeline = null;
+        }
         if (entityPipeline != null) {
             entityPipeline.close();
             entityPipeline = null;
@@ -430,17 +435,23 @@ public final class WindowVulkanPresenter {
         }
 
         org.joml.Matrix4f mvp = new org.joml.Matrix4f();
-        entityPipeline.bind(commandBuffer);
+        com.novacraftshader.core.EntityPipeline bound = null;
         for (ImmediateMirror.Draw draw : draws) {
             long textureSet = ImmediateMirror.textureSet(draw.textureGlId());
             if (textureSet == VK10.VK_NULL_HANDLE) {
                 continue;
             }
+            com.novacraftshader.core.EntityPipeline wanted =
+                    draw.particle() ? particlePipeline : entityPipeline;
+            if (wanted != bound) {
+                wanted.bind(commandBuffer);
+                bound = wanted;
+            }
             mvp.set(CLIP_FIX).mul(draw.projection()).mul(draw.modelView());
             mvp.get(0, entityPushScratch);
             entityPushScratch.putFloat(64, draw.red()).putFloat(68, draw.green())
                     .putFloat(72, draw.blue()).putFloat(76, draw.alpha());
-            entityPipeline.draw(commandBuffer, arena, draw.arenaOffset(), textureSet,
+            bound.draw(commandBuffer, arena, draw.arenaOffset(), textureSet,
                     quadIndices, draw.indexCount(), entityPushScratch);
             entityDrawsLastFrame++;
         }
@@ -644,6 +655,12 @@ public final class WindowVulkanPresenter {
                 context, device, target, context.pipelineCacheHandle());
         if (entityPipeline == null) {
             return "Entity pipeline creation failed.";
+        }
+        particlePipeline = com.novacraftshader.core.EntityPipeline.create(
+                context, device, target, context.pipelineCacheHandle(),
+                com.novacraftshader.core.EntityPipeline.Kind.PARTICLE);
+        if (particlePipeline == null) {
+            return "Particle pipeline creation failed.";
         }
         ImmediateMirror.setPipeline(entityPipeline);
         if (entityPushScratch == null) {
