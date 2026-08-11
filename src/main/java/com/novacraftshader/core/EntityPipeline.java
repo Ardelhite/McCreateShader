@@ -127,15 +127,18 @@ public final class EntityPipeline implements AutoCloseable {
     private final long descriptorSetLayout;
     private final long descriptorPool;
     private final long sampler;
+    private final long clampSampler;
     private final long layout;
     private final long pipeline;
 
     private EntityPipeline(LogicalDevice device, long descriptorSetLayout,
-                           long descriptorPool, long sampler, long layout, long pipeline) {
+                           long descriptorPool, long sampler, long clampSampler,
+                           long layout, long pipeline) {
         this.device = device;
         this.descriptorSetLayout = descriptorSetLayout;
         this.descriptorPool = descriptorPool;
         this.sampler = sampler;
+        this.clampSampler = clampSampler;
         this.layout = layout;
         this.pipeline = pipeline;
     }
@@ -227,6 +230,23 @@ public final class EntityPipeline implements AutoCloseable {
             }
             long sampler = handle.get(0);
 
+            // The clamped twin, for textures whose GL wrap is clamped -- the
+            // entity shadow relies on clamping to stay a single circle.
+            samplerInfo.addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+            result = VK10.vkCreateSampler(device.device(), samplerInfo, null, handle);
+            if (result != VK10.VK_SUCCESS) {
+                LOGGER.error("vkCreateSampler (clamp) failed: {}",
+                        VulkanResult.describe(result));
+                VK10.vkDestroySampler(device.device(), sampler, null);
+                VK10.vkDestroyDescriptorPool(device.device(), descriptorPool, null);
+                VK10.vkDestroyDescriptorSetLayout(device.device(), descriptorSetLayout, null);
+                destroyModules(device, vertexModule, fragmentModule);
+                return null;
+            }
+            long clampSampler = handle.get(0);
+
             VkPushConstantRange.Buffer pushRange = VkPushConstantRange.calloc(1, stack);
             pushRange.get(0)
                     .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT)
@@ -240,6 +260,7 @@ public final class EntityPipeline implements AutoCloseable {
             if (result != VK10.VK_SUCCESS) {
                 LOGGER.error("vkCreatePipelineLayout failed: {}",
                         VulkanResult.describe(result));
+                VK10.vkDestroySampler(device.device(), clampSampler, null);
                 VK10.vkDestroySampler(device.device(), sampler, null);
                 VK10.vkDestroyDescriptorPool(device.device(), descriptorPool, null);
                 VK10.vkDestroyDescriptorSetLayout(device.device(), descriptorSetLayout, null);
@@ -253,6 +274,7 @@ public final class EntityPipeline implements AutoCloseable {
             destroyModules(device, vertexModule, fragmentModule);
             if (pipeline == VK10.VK_NULL_HANDLE) {
                 VK10.vkDestroyPipelineLayout(device.device(), layout, null);
+                VK10.vkDestroySampler(device.device(), clampSampler, null);
                 VK10.vkDestroySampler(device.device(), sampler, null);
                 VK10.vkDestroyDescriptorPool(device.device(), descriptorPool, null);
                 VK10.vkDestroyDescriptorSetLayout(device.device(), descriptorSetLayout, null);
@@ -260,7 +282,7 @@ public final class EntityPipeline implements AutoCloseable {
             }
 
             return new EntityPipeline(device, descriptorSetLayout, descriptorPool,
-                    sampler, layout, pipeline);
+                    sampler, clampSampler, layout, pipeline);
         }
     }
 
@@ -271,6 +293,11 @@ public final class EntityPipeline implements AutoCloseable {
      * @return the set, or VK_NULL_HANDLE when the pool is exhausted
      */
     public long registerTexture(GpuImage texture) {
+        return registerTexture(texture, false);
+    }
+
+    /** As above, choosing the clamped sampler when GL's wrap was clamped. */
+    public long registerTexture(GpuImage texture, boolean clamp) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDescriptorSetAllocateInfo allocateInfo = VkDescriptorSetAllocateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
@@ -287,7 +314,7 @@ public final class EntityPipeline implements AutoCloseable {
 
             VkDescriptorImageInfo.Buffer imageInfo = VkDescriptorImageInfo.calloc(1, stack);
             imageInfo.get(0)
-                    .sampler(sampler)
+                    .sampler(clamp ? clampSampler : sampler)
                     .imageView(texture.view())
                     .imageLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
@@ -332,6 +359,7 @@ public final class EntityPipeline implements AutoCloseable {
             VK10.vkDestroyPipeline(device.device(), pipeline, null);
         }
         VK10.vkDestroyPipelineLayout(device.device(), layout, null);
+        VK10.vkDestroySampler(device.device(), clampSampler, null);
         VK10.vkDestroySampler(device.device(), sampler, null);
         VK10.vkDestroyDescriptorPool(device.device(), descriptorPool, null);
         VK10.vkDestroyDescriptorSetLayout(device.device(), descriptorSetLayout, null);

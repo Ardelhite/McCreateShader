@@ -105,6 +105,10 @@ public final class TerrainMirror {
 
     private static GpuImage atlas;
     private static boolean atlasFailed;
+    private static int atlasGlId;
+    private static GpuBuffer atlasStaging;
+    private static ByteBuffer atlasScratch;
+    private static long frames;
 
     private static long meshBytesMirrored;
     private static long meshesMirrored;
@@ -139,6 +143,14 @@ public final class TerrainMirror {
         if (atlas != null) {
             atlas.close();
             atlas = null;
+        }
+        if (atlasStaging != null) {
+            atlasStaging.close();
+            atlasStaging = null;
+        }
+        if (atlasScratch != null) {
+            MemoryUtil.memFree(atlasScratch);
+            atlasScratch = null;
         }
         if (commands != null) {
             commands.close();
@@ -294,8 +306,16 @@ public final class TerrainMirror {
         return atlas;
     }
 
-    /** Age the retired buffers. Presenter calls this once per frame. */
+    /** Age the retired buffers and refresh animated textures. Once per frame. */
     public static void endFrame() {
+        // Sprite animations (water, lava, fire) are ticked into the GL atlas
+        // every client tick; re-reading it at a similar cadence keeps the
+        // Vulkan copy moving. 2 MB over unified memory every few frames is
+        // noise next to the terrain traffic.
+        frames++;
+        if (atlas != null && frames % 4 == 0) {
+            refreshAtlas();
+        }
         int pending = retired.size();
         for (int i = 0; i < pending; i++) {
             Retired entry = retired.pollFirst();
@@ -372,6 +392,7 @@ public final class TerrainMirror {
             LOGGER.error("The block atlas texture is not available: {}", t.toString());
             return null;
         }
+        atlasGlId = glId;
 
         int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         ByteBuffer pixels = null;
@@ -398,6 +419,47 @@ public final class TerrainMirror {
         }
     }
 
+    /** Re-read the GL atlas and copy it into the existing Vulkan image. */
+    private static void refreshAtlas() {
+        if (atlasStaging == null || atlasScratch == null) {
+            return;
+        }
+        int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, atlasGlId);
+        atlasScratch.clear();
+        GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA,
+                GL11.GL_UNSIGNED_BYTE, atlasScratch);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+        if (atlasStaging.write(atlasScratch.duplicate().clear()) != null) {
+            return;
+        }
+        int width = atlas.width();
+        int height = atlas.height();
+        commands.submit(commandBuffer -> {
+            atlas.transition(commandBuffer,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_ACCESS_SHADER_READ_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+                region.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
+                region.get(0).imageSubresource()
+                        .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                region.get(0).imageOffset().set(0, 0, 0);
+                region.get(0).imageExtent().set(width, height, 1);
+                VK10.vkCmdCopyBufferToImage(commandBuffer, atlasStaging.handle(),
+                        atlas.handle(), VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+            }
+            atlas.transition(commandBuffer,
+                    VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT);
+        });
+    }
+
     private static GpuImage uploadAtlas(ByteBuffer pixels, int width, int height) {
         LogicalDevice device = context.computeDevice();
         GpuImage image = GpuImage.create(device, allocator, width, height,
@@ -412,7 +474,11 @@ public final class TerrainMirror {
             image.close();
             return null;
         }
-        try {
+        // The staging buffer and scratch stay alive: refreshAtlas reuses them
+        // every few frames to keep sprite animations moving.
+        atlasStaging = staging;
+        atlasScratch = MemoryUtil.memAlloc(width * height * 4);
+        {
             if (staging.write(pixels.duplicate().clear()) != null) {
                 image.close();
                 return null;
@@ -448,8 +514,6 @@ public final class TerrainMirror {
             }
             LOGGER.info("Block atlas mirrored to Vulkan: {}x{}", width, height);
             return image;
-        } finally {
-            staging.close();
         }
     }
 }

@@ -63,7 +63,7 @@ public final class ImmediateMirror {
                 boolean blend, Matrix4f modelView, Matrix4f projection,
                 float red, float green, float blue, float alpha) {}
 
-    private record MirroredTexture(GpuImage image, long descriptorSet) {}
+    private record MirroredTexture(GpuImage image, boolean clamp, long descriptorSet) {}
 
     private static VulkanContext context;
     private static DeviceMemory allocator;
@@ -100,7 +100,7 @@ public final class ImmediateMirror {
             // survive and re-register lazily.
             pipelineForSets = pipeline;
             textures.replaceAll((id, entry) ->
-                    new MirroredTexture(entry.image(), VK10.VK_NULL_HANDLE));
+                    new MirroredTexture(entry.image(), entry.clamp(), VK10.VK_NULL_HANDLE));
         }
     }
 
@@ -200,12 +200,20 @@ public final class ImmediateMirror {
         if (existing != null && existing.descriptorSet() != VK10.VK_NULL_HANDLE) {
             return existing.descriptorSet();
         }
-        GpuImage image = existing != null ? existing.image() : readTextureFromGl(glId);
-        if (image == null) {
-            return VK10.VK_NULL_HANDLE;
+        boolean clamp;
+        GpuImage image;
+        if (existing != null) {
+            image = existing.image();
+            clamp = existing.clamp();
+        } else {
+            image = readTextureFromGl(glId);
+            if (image == null) {
+                return VK10.VK_NULL_HANDLE;
+            }
+            clamp = lastReadWasClamped;
         }
-        long set = pipelineForSets.registerTexture(image);
-        textures.put(glId, new MirroredTexture(image, set));
+        long set = pipelineForSets.registerTexture(image, clamp);
+        textures.put(glId, new MirroredTexture(image, clamp, set));
         return set;
     }
 
@@ -267,11 +275,18 @@ public final class ImmediateMirror {
         return grown;
     }
 
+    /** Whether the texture read by {@link #readTextureFromGl} had clamped wrap. */
+    private static boolean lastReadWasClamped;
+
     private static GpuImage readTextureFromGl(int glId) {
         int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         ByteBuffer pixels = null;
         try {
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, glId);
+            // Vulkan bakes wrap into the sampler, GL into the texture; carry
+            // GL's setting across or a clamped shadow tiles into many circles.
+            int wrap = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S);
+            lastReadWasClamped = wrap != GL11.GL_REPEAT;
             int width = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
                     GL11.GL_TEXTURE_WIDTH);
             int height = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
