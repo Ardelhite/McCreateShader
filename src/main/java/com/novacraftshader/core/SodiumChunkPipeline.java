@@ -142,6 +142,16 @@ public final class SodiumChunkPipeline implements AutoCloseable {
 
     public static SodiumChunkPipeline create(VulkanContext context, LogicalDevice device,
                                              RenderTarget target, long pipelineCache) {
+        return create(context, device, target, pipelineCache, false);
+    }
+
+    /**
+     * @param translucent vanilla translucent-pass state: blending on, depth
+     *                    writes off (test stays on)
+     */
+    public static SodiumChunkPipeline create(VulkanContext context, LogicalDevice device,
+                                             RenderTarget target, long pipelineCache,
+                                             boolean translucent) {
         ShaderCompiler compiler = context.shaderCompiler();
         if (compiler == null) {
             return null;
@@ -233,7 +243,7 @@ public final class SodiumChunkPipeline implements AutoCloseable {
             long layout = handle.get(0);
 
             long pipeline = createPipeline(device, target, pipelineCache, stack,
-                    vertexModule, fragmentModule, layout);
+                    vertexModule, fragmentModule, layout, translucent);
             destroyModules(device, vertexModule, fragmentModule);
             if (pipeline == VK10.VK_NULL_HANDLE) {
                 cleanup(device, descriptorSetLayout, descriptorPool, sampler, layout);
@@ -300,7 +310,7 @@ public final class SodiumChunkPipeline implements AutoCloseable {
     private static long createPipeline(LogicalDevice device, RenderTarget target,
                                        long pipelineCache, MemoryStack stack,
                                        long vertexModule, long fragmentModule,
-                                       long layout) {
+                                       long layout, boolean translucent) {
         VkPipelineShaderStageCreateInfo.Buffer stages =
                 VkPipelineShaderStageCreateInfo.calloc(2, stack);
         stages.get(0).sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
@@ -368,16 +378,25 @@ public final class SodiumChunkPipeline implements AutoCloseable {
                 VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                         .depthTestEnable(true)
-                        .depthWriteEnable(true)
+                        .depthWriteEnable(!translucent)
                         .depthCompareOp(VK10.VK_COMPARE_OP_LESS);
 
         VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
                 VkPipelineColorBlendAttachmentState.calloc(1, stack);
-        blendAttachment.get(0).blendEnable(false)
+        blendAttachment.get(0).blendEnable(translucent)
                 .colorWriteMask(VK10.VK_COLOR_COMPONENT_R_BIT
                         | VK10.VK_COLOR_COMPONENT_G_BIT
                         | VK10.VK_COLOR_COMPONENT_B_BIT
                         | VK10.VK_COLOR_COMPONENT_A_BIT);
+        if (translucent) {
+            blendAttachment.get(0)
+                    .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
+                    .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                    .colorBlendOp(VK10.VK_BLEND_OP_ADD)
+                    .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
+                    .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                    .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
+        }
         VkPipelineColorBlendStateCreateInfo colorBlend =
                 VkPipelineColorBlendStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)

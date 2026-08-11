@@ -57,8 +57,10 @@ public abstract class SodiumChunkRendererMixin {
         if (resources == null) {
             return;
         }
+        var indexBuffer = resources.getIndexBuffer();
         SodiumTerrainMirror.setRegion(
                 resources.getGeometryBuffer().handle(),
+                indexBuffer == null ? 0 : indexBuffer.handle(),
                 (region.getOriginX() - camera.intX) - camera.fracX,
                 (region.getOriginY() - camera.intY) - camera.fracY,
                 (region.getOriginZ() - camera.intZ) - camera.fracZ);

@@ -52,7 +52,8 @@ public final class SodiumTerrainMirror {
     private static final int RETIRE_FRAMES = 8;
 
     /** One multi-draw batch against one region arena. */
-    record RegionBatch(int bufferHandle, float offsetX, float offsetY, float offsetZ,
+    record RegionBatch(int bufferHandle, int indexBufferHandle, boolean translucent,
+                       float offsetX, float offsetY, float offsetZ,
                        Matrix4f modelView, Matrix4f projection,
                        int[] indexCounts, int[] firstIndices, int[] baseVertices) {}
 
@@ -77,6 +78,7 @@ public final class SodiumTerrainMirror {
     private static float regionOffsetY;
     private static float regionOffsetZ;
     private static int regionBufferHandle;
+    private static int regionIndexBufferHandle;
 
     private static long uploadedBytes;
     private static long uploads;
@@ -185,9 +187,10 @@ public final class SodiumTerrainMirror {
     }
 
     /** The next batch will draw this region at this camera-relative offset. */
-    public static void setRegion(int geometryBufferHandle,
+    public static void setRegion(int geometryBufferHandle, int indexBufferHandle,
                                  float offsetX, float offsetY, float offsetZ) {
         regionBufferHandle = geometryBufferHandle;
+        regionIndexBufferHandle = indexBufferHandle;
         regionOffsetX = offsetX;
         regionOffsetY = offsetY;
         regionOffsetZ = offsetZ;
@@ -199,9 +202,8 @@ public final class SodiumTerrainMirror {
         if (allocator == null || passModelView == null || size <= 0) {
             return;
         }
-        if (passTranslucent) {
-            // Translucent draws index through Sodium's per-region sorted index
-            // arenas, which are not mirrored yet.
+        if (passTranslucent && regionIndexBufferHandle == 0) {
+            // A translucent batch with no index arena to read from.
             skippedTranslucentBatches++;
             return;
         }
@@ -216,15 +218,20 @@ public final class SodiumTerrainMirror {
             baseVertices[i] = MemoryUtil.memGetInt(pBaseVertex + 4L * i);
         }
 
-        int maxIndex = 0;
-        for (int i = 0; i < size; i++) {
-            maxIndex = Math.max(maxIndex, firstIndices[i] + counts[i]);
+        if (!passTranslucent) {
+            // Opaque batches index through the shared quad buffer; grow ours
+            // to cover them. Translucent indices live in the region's own
+            // (mirrored) index arena instead.
+            int maxIndex = 0;
+            for (int i = 0; i < size; i++) {
+                maxIndex = Math.max(maxIndex, firstIndices[i] + counts[i]);
+            }
+            TerrainMirror.ensureQuadCapacity((maxIndex + 5) / 6);
         }
-        TerrainMirror.ensureQuadCapacity((maxIndex + 5) / 6);
 
         capturedBatches++;
-        batches.add(new RegionBatch(regionBufferHandle,
-                regionOffsetX, regionOffsetY, regionOffsetZ,
+        batches.add(new RegionBatch(regionBufferHandle, regionIndexBufferHandle,
+                passTranslucent, regionOffsetX, regionOffsetY, regionOffsetZ,
                 new Matrix4f(passModelView), new Matrix4f(passProjection),
                 counts, firstIndices, baseVertices));
     }
@@ -287,7 +294,9 @@ public final class SodiumTerrainMirror {
         }
         LogicalDevice device = context.computeDevice();
         GpuBuffer grown = GpuBuffer.create(device, allocator, capacity,
-                VK10.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, DeviceMemory.Use.HOST_UPLOAD);
+                VK10.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                        | VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                DeviceMemory.Use.HOST_UPLOAD);
         if (grown == null) {
             return null;
         }

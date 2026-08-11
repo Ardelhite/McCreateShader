@@ -82,6 +82,7 @@ public final class WindowVulkanPresenter {
     private TerrainPipeline terrainPipeline;
     private TerrainPipeline translucentPipeline;
     private com.novacraftshader.core.SodiumChunkPipeline sodiumPipeline;
+    private com.novacraftshader.core.SodiumChunkPipeline sodiumTranslucentPipeline;
     private boolean sodiumAtlasBound;
     private long sodiumDrawsLastFrame;
     private final java.util.EnumMap<com.novacraftshader.core.EntityPipeline.Kind,
@@ -242,6 +243,10 @@ public final class WindowVulkanPresenter {
             vertexScratch = null;
         }
         ImmediateMirror.setPipeline(null);
+        if (sodiumTranslucentPipeline != null) {
+            sodiumTranslucentPipeline.close();
+            sodiumTranslucentPipeline = null;
+        }
         if (sodiumPipeline != null) {
             sodiumPipeline.close();
             sodiumPipeline = null;
@@ -512,15 +517,31 @@ public final class WindowVulkanPresenter {
         }
         if (!sodiumAtlasBound) {
             sodiumPipeline.bindAtlas(atlas);
+            sodiumTranslucentPipeline.bindAtlas(atlas);
             sodiumAtlasBound = true;
         }
 
         org.joml.Matrix4f mvp = new org.joml.Matrix4f();
-        sodiumPipeline.bind(commandBuffer);
+        com.novacraftshader.core.SodiumChunkPipeline bound = null;
         for (SodiumTerrainMirror.RegionBatch batch : batches) {
             GpuBuffer arena = SodiumTerrainMirror.arena(batch.bufferHandle());
             if (arena == null) {
                 continue;
+            }
+            // Translucent batches index through the region's own mirrored
+            // index arena (Sodium's sorted u32 indices); opaque ones use the
+            // shared quad buffer.
+            GpuBuffer indices = batch.translucent()
+                    ? SodiumTerrainMirror.arena(batch.indexBufferHandle())
+                    : quadIndices;
+            if (indices == null) {
+                continue;
+            }
+            com.novacraftshader.core.SodiumChunkPipeline wanted = batch.translucent()
+                    ? sodiumTranslucentPipeline : sodiumPipeline;
+            if (wanted != bound) {
+                wanted.bind(commandBuffer);
+                bound = wanted;
             }
             mvp.set(CLIP_FIX).mul(batch.projection()).mul(batch.modelView());
             mvp.get(0, entityPushScratch);
@@ -528,7 +549,7 @@ public final class WindowVulkanPresenter {
                     .putFloat(68, batch.offsetY())
                     .putFloat(72, batch.offsetZ())
                     .putFloat(76, 0f);
-            sodiumPipeline.drawBatch(commandBuffer, arena, quadIndices,
+            wanted.drawBatch(commandBuffer, arena, indices,
                     batch.indexCounts(), batch.firstIndices(), batch.baseVertices(),
                     entityPushScratch);
             sodiumDrawsLastFrame += batch.indexCounts().length;
@@ -733,6 +754,11 @@ public final class WindowVulkanPresenter {
                 context, device, target, context.pipelineCacheHandle());
         if (sodiumPipeline == null) {
             return "Sodium chunk pipeline creation failed.";
+        }
+        sodiumTranslucentPipeline = com.novacraftshader.core.SodiumChunkPipeline.create(
+                context, device, target, context.pipelineCacheHandle(), true);
+        if (sodiumTranslucentPipeline == null) {
+            return "Sodium translucent pipeline creation failed.";
         }
         sodiumAtlasBound = false;
         for (com.novacraftshader.core.EntityPipeline.Kind kind
