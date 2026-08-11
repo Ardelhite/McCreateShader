@@ -1,5 +1,6 @@
 package com.novacraftshader.integration;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexBuffer;
@@ -105,6 +106,10 @@ public final class TerrainMirror {
 
     private static GpuImage atlas;
     private static boolean atlasFailed;
+    private static int lightmapGlId;
+    private static GpuImage lightmap;
+    private static GpuBuffer lightmapStaging;
+    private static ByteBuffer lightmapScratch;
     private static int atlasGlId;
     private static GpuBuffer atlasStaging;
     private static ByteBuffer atlasScratch;
@@ -147,6 +152,18 @@ public final class TerrainMirror {
         if (atlasStaging != null) {
             atlasStaging.close();
             atlasStaging = null;
+        }
+        if (lightmap != null) {
+            lightmap.close();
+            lightmap = null;
+        }
+        if (lightmapStaging != null) {
+            lightmapStaging.close();
+            lightmapStaging = null;
+        }
+        if (lightmapScratch != null) {
+            MemoryUtil.memFree(lightmapScratch);
+            lightmapScratch = null;
         }
         if (atlasScratch != null) {
             MemoryUtil.memFree(atlasScratch);
@@ -221,6 +238,13 @@ public final class TerrainMirror {
         String name = passName(type);
         if (name == null) {
             return;
+        }
+        // The lightmap is bound to shader texture unit 2 for every terrain
+        // pass (vanilla and Sodium alike); this is the one reliable moment to
+        // learn its GL name.
+        int boundLightmap = RenderSystem.getShaderTexture(2);
+        if (boundLightmap != 0) {
+            lightmapGlId = boundLightmap;
         }
         boolean translucent = type == RenderType.translucent();
         List<SectionDraw> sections = new ArrayList<>();
@@ -316,6 +340,11 @@ public final class TerrainMirror {
         if (atlas != null && frames % 4 == 0) {
             refreshAtlas();
         }
+        // 16x16 and changing every tick (time of day, gamma, night vision):
+        // refresh every frame, it costs a kilobyte.
+        if (lightmapGlId != 0) {
+            refreshLightmap();
+        }
         int pending = retired.size();
         for (int i = 0; i < pending; i++) {
             Retired entry = retired.pollFirst();
@@ -336,6 +365,9 @@ public final class TerrainMirror {
         report.put("meshBytesMirrored", meshBytesMirrored);
         report.put("retired", retired.size());
         report.put("atlas", atlas == null ? null : atlas.width() + "x" + atlas.height());
+        report.put("lightmapGlId", lightmapGlId);
+        report.put("lightmap", lightmap == null ? null
+                : lightmap.width() + "x" + lightmap.height());
         Map<String, Object> passSections = new java.util.LinkedHashMap<>();
         for (String name : PASS_ORDER) {
             Pass pass = currentPasses.get(name);
@@ -417,6 +449,85 @@ public final class TerrainMirror {
                 MemoryUtil.memFree(pixels);
             }
         }
+    }
+
+    /** The mirrored lightmap, or null until a terrain pass has bound one. */
+    public static GpuImage lightmap() {
+        return lightmap;
+    }
+
+    /** Another seam saw a plausible lightmap id on texture unit 2. */
+    public static void noteLightmapCandidate(int glId) {
+        if (glId != 0 && lightmapGlId == 0) {
+            lightmapGlId = glId;
+        }
+    }
+
+    /** Mirror the 16x16 lightmap the game computed this frame. */
+    private static void refreshLightmap() {
+        int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        try {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, lightmapGlId);
+            int width = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                    GL11.GL_TEXTURE_WIDTH);
+            int height = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0,
+                    GL11.GL_TEXTURE_HEIGHT);
+            if (width <= 0 || height <= 0) {
+                return;
+            }
+            if (lightmap == null) {
+                LogicalDevice device = context.computeDevice();
+                lightmap = GpuImage.create(device, allocator, width, height,
+                        VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                        VK10.VK_IMAGE_USAGE_SAMPLED_BIT
+                                | VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                if (lightmap == null) {
+                    lightmapGlId = 0;
+                    return;
+                }
+                lightmapStaging = GpuBuffer.create(device, allocator,
+                        (long) width * height * 4,
+                        VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        DeviceMemory.Use.HOST_UPLOAD);
+                lightmapScratch = MemoryUtil.memAlloc(width * height * 4);
+                LOGGER.info("Lightmap mirrored to Vulkan: {}x{}", width, height);
+            }
+            lightmapScratch.clear();
+            GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA,
+                    GL11.GL_UNSIGNED_BYTE, lightmapScratch);
+        } finally {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+        }
+        if (lightmapStaging == null
+                || lightmapStaging.write(lightmapScratch.duplicate().clear()) != null) {
+            return;
+        }
+        int width = lightmap.width();
+        int height = lightmap.height();
+        commands.submit(commandBuffer -> {
+            lightmap.transition(commandBuffer,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_ACCESS_SHADER_READ_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+                region.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
+                region.get(0).imageSubresource()
+                        .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                region.get(0).imageOffset().set(0, 0, 0);
+                region.get(0).imageExtent().set(width, height, 1);
+                VK10.vkCmdCopyBufferToImage(commandBuffer, lightmapStaging.handle(),
+                        lightmap.handle(), VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        region);
+            }
+            lightmap.transition(commandBuffer,
+                    VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT);
+        });
     }
 
     /** Re-read the GL atlas and copy it into the existing Vulkan image. */

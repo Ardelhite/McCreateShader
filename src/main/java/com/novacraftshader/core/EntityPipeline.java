@@ -95,6 +95,8 @@ public final class EntityPipeline implements AutoCloseable {
                 vec4 tint;
             } push;
 
+            layout(binding = 1) uniform sampler2D lightmapSampler;
+
             layout(location = 0) in vec3 inPosition;
             layout(location = 1) in vec4 inColor;
             layout(location = 2) in vec2 inUv;
@@ -105,7 +107,8 @@ public final class EntityPipeline implements AutoCloseable {
 
             void main() {
                 gl_Position = push.mvp * vec4(inPosition, 1.0);
-                float light = clamp(float(max(inLight.x, inLight.y)) / 240.0, 0.25, 1.0);
+                vec2 lightCoord = clamp(vec2(inLight) / 256.0, 0.03125, 0.96875);
+                vec3 light = texture(lightmapSampler, lightCoord).rgb;
                 fragColor = vec4(inColor.rgb * light, inColor.a) * push.tint;
                 fragUv = inUv;
             }
@@ -213,17 +216,19 @@ public final class EntityPipeline implements AutoCloseable {
     private final long descriptorPool;
     private final long sampler;
     private final long clampSampler;
+    private final long lightmapSampler;
     private final long layout;
     private final long pipeline;
 
     private EntityPipeline(LogicalDevice device, long descriptorSetLayout,
                            long descriptorPool, long sampler, long clampSampler,
-                           long layout, long pipeline) {
+                           long lightmapSampler, long layout, long pipeline) {
         this.device = device;
         this.descriptorSetLayout = descriptorSetLayout;
         this.descriptorPool = descriptorPool;
         this.sampler = sampler;
         this.clampSampler = clampSampler;
+        this.lightmapSampler = lightmapSampler;
         this.layout = layout;
         this.pipeline = pipeline;
     }
@@ -262,12 +267,19 @@ public final class EntityPipeline implements AutoCloseable {
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDescriptorSetLayoutBinding.Buffer bindings =
-                    VkDescriptorSetLayoutBinding.calloc(1, stack);
+                    VkDescriptorSetLayoutBinding.calloc(2, stack);
             bindings.get(0)
                     .binding(0)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
                     .stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT);
+            // The lightmap, sampled in the vertex stage the way vanilla's
+            // terrain and entity shaders do.
+            bindings.get(1).binding(1)
+                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1)
+                    .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT
+                            | VK10.VK_SHADER_STAGE_FRAGMENT_BIT);
             VkDescriptorSetLayoutCreateInfo setLayoutInfo =
                     VkDescriptorSetLayoutCreateInfo.calloc(stack)
                             .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
@@ -286,7 +298,7 @@ public final class EntityPipeline implements AutoCloseable {
             VkDescriptorPoolSize.Buffer poolSizes = VkDescriptorPoolSize.calloc(1, stack);
             poolSizes.get(0)
                     .type(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(MAX_TEXTURES);
+                    .descriptorCount(MAX_TEXTURES * 2);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
                     .maxSets(MAX_TEXTURES)
@@ -340,6 +352,21 @@ public final class EntityPipeline implements AutoCloseable {
             }
             long clampSampler = handle.get(0);
 
+            samplerInfo.magFilter(VK10.VK_FILTER_LINEAR)
+                    .minFilter(VK10.VK_FILTER_LINEAR);
+            result = VK10.vkCreateSampler(device.device(), samplerInfo, null, handle);
+            if (result != VK10.VK_SUCCESS) {
+                LOGGER.error("vkCreateSampler (lightmap) failed: {}",
+                        VulkanResult.describe(result));
+                VK10.vkDestroySampler(device.device(), clampSampler, null);
+                VK10.vkDestroySampler(device.device(), sampler, null);
+                VK10.vkDestroyDescriptorPool(device.device(), descriptorPool, null);
+                VK10.vkDestroyDescriptorSetLayout(device.device(), descriptorSetLayout, null);
+                destroyModules(device, vertexModule, fragmentModule);
+                return null;
+            }
+            long lightmapSampler = handle.get(0);
+
             VkPushConstantRange.Buffer pushRange = VkPushConstantRange.calloc(1, stack);
             pushRange.get(0)
                     .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT)
@@ -375,7 +402,7 @@ public final class EntityPipeline implements AutoCloseable {
             }
 
             return new EntityPipeline(device, descriptorSetLayout, descriptorPool,
-                    sampler, clampSampler, layout, pipeline);
+                    sampler, clampSampler, lightmapSampler, layout, pipeline);
         }
     }
 
@@ -389,8 +416,20 @@ public final class EntityPipeline implements AutoCloseable {
         return registerTexture(texture, false);
     }
 
+    private GpuImage lightmap;
+
+    /** The mirrored lightmap every registered set samples at binding 1. */
+    public void setLightmap(GpuImage image) {
+        lightmap = image;
+    }
+
     /** As above, choosing the clamped sampler when GL's wrap was clamped. */
     public long registerTexture(GpuImage texture, boolean clamp) {
+        if (lightmap == null) {
+            // Sets are written once; without the lightmap the write would be
+            // incomplete. Callers retry next frame.
+            return VK10.VK_NULL_HANDLE;
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDescriptorSetAllocateInfo allocateInfo = VkDescriptorSetAllocateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
@@ -410,15 +449,27 @@ public final class EntityPipeline implements AutoCloseable {
                     .sampler(clamp ? clampSampler : sampler)
                     .imageView(texture.view())
                     .imageLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
-            write.get(0)
+            VkDescriptorImageInfo.Buffer lightInfo = VkDescriptorImageInfo.calloc(1, stack);
+            lightInfo.get(0)
+                    .sampler(lightmapSampler)
+                    .imageView(lightmap.view())
+                    .imageLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(2, stack);
+            writes.get(0)
                     .sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
                     .dstSet(set)
                     .dstBinding(0)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
                     .pImageInfo(imageInfo);
-            VK10.vkUpdateDescriptorSets(device.device(), write, null);
+            writes.get(1)
+                    .sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+                    .dstSet(set)
+                    .dstBinding(1)
+                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1)
+                    .pImageInfo(lightInfo);
+            VK10.vkUpdateDescriptorSets(device.device(), writes, null);
             return set;
         }
     }
@@ -452,6 +503,7 @@ public final class EntityPipeline implements AutoCloseable {
             VK10.vkDestroyPipeline(device.device(), pipeline, null);
         }
         VK10.vkDestroyPipelineLayout(device.device(), layout, null);
+        VK10.vkDestroySampler(device.device(), lightmapSampler, null);
         VK10.vkDestroySampler(device.device(), clampSampler, null);
         VK10.vkDestroySampler(device.device(), sampler, null);
         VK10.vkDestroyDescriptorPool(device.device(), descriptorPool, null);

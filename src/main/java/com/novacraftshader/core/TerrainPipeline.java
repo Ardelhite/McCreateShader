@@ -78,6 +78,8 @@ public final class TerrainPipeline implements AutoCloseable {
                 mat4 mvp;
             } push;
 
+            layout(binding = 1) uniform sampler2D lightmapSampler;
+
             layout(location = 0) in vec3 inPosition;
             layout(location = 1) in vec4 inColor;
             layout(location = 2) in vec2 inUv;
@@ -88,10 +90,10 @@ public final class TerrainPipeline implements AutoCloseable {
 
             void main() {
                 gl_Position = push.mvp * vec4(inPosition, 1.0);
-                // The lightmap coordinates run 0..240. Taking the brighter of
-                // block and sky light approximates the lightmap lookup until a
-                // real lightmap texture is carried across.
-                float light = clamp(float(max(inLight.x, inLight.y)) / 240.0, 0.25, 1.0);
+                // The real lightmap, sampled in the vertex stage the way the
+                // vanilla terrain shader does.
+                vec2 lightCoord = clamp(vec2(inLight) / 256.0, 0.03125, 0.96875);
+                vec3 light = texture(lightmapSampler, lightCoord).rgb;
                 fragColor = vec4(inColor.rgb * light, inColor.a);
                 fragUv = inUv;
             }
@@ -124,17 +126,19 @@ public final class TerrainPipeline implements AutoCloseable {
     private final long descriptorPool;
     private final long descriptorSet;
     private final long sampler;
+    private final long lightmapSampler;
     private final long layout;
     private final long pipeline;
 
     private TerrainPipeline(LogicalDevice device, long descriptorSetLayout,
                             long descriptorPool, long descriptorSet, long sampler,
-                            long layout, long pipeline) {
+                            long lightmapSampler, long layout, long pipeline) {
         this.device = device;
         this.descriptorSetLayout = descriptorSetLayout;
         this.descriptorPool = descriptorPool;
         this.descriptorSet = descriptorSet;
         this.sampler = sampler;
+        this.lightmapSampler = lightmapSampler;
         this.layout = layout;
         this.pipeline = pipeline;
     }
@@ -173,12 +177,19 @@ public final class TerrainPipeline implements AutoCloseable {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // One binding: the block atlas, read by the fragment stage.
             VkDescriptorSetLayoutBinding.Buffer bindings =
-                    VkDescriptorSetLayoutBinding.calloc(1, stack);
+                    VkDescriptorSetLayoutBinding.calloc(2, stack);
             bindings.get(0)
                     .binding(0)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
                     .stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT);
+            // The lightmap, sampled in the vertex stage the way vanilla's
+            // terrain and entity shaders do.
+            bindings.get(1).binding(1)
+                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1)
+                    .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT
+                            | VK10.VK_SHADER_STAGE_FRAGMENT_BIT);
             VkDescriptorSetLayoutCreateInfo setLayoutInfo =
                     VkDescriptorSetLayoutCreateInfo.calloc(stack)
                             .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
@@ -197,7 +208,7 @@ public final class TerrainPipeline implements AutoCloseable {
             VkDescriptorPoolSize.Buffer poolSizes = VkDescriptorPoolSize.calloc(1, stack);
             poolSizes.get(0)
                     .type(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(1);
+                    .descriptorCount(2);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
                     .maxSets(1)
@@ -249,6 +260,23 @@ public final class TerrainPipeline implements AutoCloseable {
             }
             sampler = handle.get(0);
 
+            // The lightmap wants vanilla's linear blur and clamped edges.
+            samplerInfo.magFilter(VK10.VK_FILTER_LINEAR)
+                    .minFilter(VK10.VK_FILTER_LINEAR)
+                    .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+            result = VK10.vkCreateSampler(device.device(), samplerInfo, null, handle);
+            if (result != VK10.VK_SUCCESS) {
+                LOGGER.error("vkCreateSampler (lightmap) failed: {}",
+                        VulkanResult.describe(result));
+                cleanup(device, descriptorSetLayout, descriptorPool,
+                        sampler, VK10.VK_NULL_HANDLE);
+                destroyModules(device, vertexModule, fragmentModule);
+                return null;
+            }
+            long lightmapSampler = handle.get(0);
+
             VkPushConstantRange.Buffer pushRange = VkPushConstantRange.calloc(1, stack);
             pushRange.get(0)
                     .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT)
@@ -280,27 +308,39 @@ public final class TerrainPipeline implements AutoCloseable {
             }
 
             return new TerrainPipeline(device, descriptorSetLayout, descriptorPool,
-                    descriptorSet, sampler, layout, pipeline);
+                    descriptorSet, sampler, lightmapSampler, layout, pipeline);
         }
     }
 
-    /** Point the atlas binding at an uploaded image. Call before drawing. */
-    public void bindAtlas(GpuImage atlas) {
+    /** Point the atlas and lightmap bindings at their images. */
+    public void bindAtlas(GpuImage atlas, GpuImage lightmap) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkDescriptorImageInfo.Buffer imageInfo = VkDescriptorImageInfo.calloc(1, stack);
-            imageInfo.get(0)
+            VkDescriptorImageInfo.Buffer atlasInfo = VkDescriptorImageInfo.calloc(1, stack);
+            atlasInfo.get(0)
                     .sampler(sampler)
                     .imageView(atlas.view())
                     .imageLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
-            write.get(0)
+            VkDescriptorImageInfo.Buffer lightInfo = VkDescriptorImageInfo.calloc(1, stack);
+            lightInfo.get(0)
+                    .sampler(lightmapSampler)
+                    .imageView(lightmap.view())
+                    .imageLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(2, stack);
+            writes.get(0)
                     .sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
                     .dstSet(descriptorSet)
                     .dstBinding(0)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
-                    .pImageInfo(imageInfo);
-            VK10.vkUpdateDescriptorSets(device.device(), write, null);
+                    .pImageInfo(atlasInfo);
+            writes.get(1)
+                    .sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+                    .dstSet(descriptorSet)
+                    .dstBinding(1)
+                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1)
+                    .pImageInfo(lightInfo);
+            VK10.vkUpdateDescriptorSets(device.device(), writes, null);
         }
     }
 
@@ -339,6 +379,7 @@ public final class TerrainPipeline implements AutoCloseable {
         if (pipeline != VK10.VK_NULL_HANDLE) {
             VK10.vkDestroyPipeline(device.device(), pipeline, null);
         }
+        VK10.vkDestroySampler(device.device(), lightmapSampler, null);
         cleanup(device, descriptorSetLayout, descriptorPool, sampler, layout);
     }
 

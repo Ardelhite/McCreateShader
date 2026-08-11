@@ -184,6 +184,9 @@ public final class ImmediateMirror {
         int vertexCount = state.vertexCount();
         TerrainMirror.ensureQuadCapacity(vertexCount / 4);
 
+        // Entity draws always have the lightmap on unit 2; use them as a
+        // second chance to learn its GL name.
+        TerrainMirror.noteLightmapCandidate(RenderSystem.getShaderTexture(2));
         float[] color = RenderSystem.getShaderColor();
         // The GL blend toggle at this instant is the render type's word on
         // translucency: entity shadows and ghostly mobs draw with it on.

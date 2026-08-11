@@ -70,6 +70,8 @@ public final class SodiumChunkPipeline implements AutoCloseable {
                 vec4 regionOffset;
             } push;
 
+            layout(binding = 1) uniform sampler2D lightmapSampler;
+
             layout(location = 0) in uvec2 inPosition;
             layout(location = 1) in vec4 inColor;
             layout(location = 2) in uvec2 inTexCoord;
@@ -92,9 +94,9 @@ public final class SodiumChunkPipeline implements AutoCloseable {
                 vec3 position = local + section + push.regionOffset.xyz;
                 gl_Position = push.mvp * vec4(position, 1.0);
 
-                float light = clamp(
-                        float(max(inLightAndData.x, inLightAndData.y)) / 240.0,
-                        0.25, 1.0);
+                // Sodium samples the real lightmap in the vertex stage too.
+                vec2 lightCoord = vec2(inLightAndData.xy) / 256.0;
+                vec3 light = texture(lightmapSampler, lightCoord).rgb;
                 fragColor = vec4(inColor.rgb * light, inColor.a);
                 fragUv = vec2(inTexCoord & uvec2(0x7FFFu)) / 32768.0;
             }
@@ -125,17 +127,19 @@ public final class SodiumChunkPipeline implements AutoCloseable {
     private final long descriptorPool;
     private final long descriptorSet;
     private final long sampler;
+    private final long lightmapSampler;
     private final long layout;
     private final long pipeline;
 
     private SodiumChunkPipeline(LogicalDevice device, long descriptorSetLayout,
                                 long descriptorPool, long descriptorSet, long sampler,
-                                long layout, long pipeline) {
+                                long lightmapSampler, long layout, long pipeline) {
         this.device = device;
         this.descriptorSetLayout = descriptorSetLayout;
         this.descriptorPool = descriptorPool;
         this.descriptorSet = descriptorSet;
         this.sampler = sampler;
+        this.lightmapSampler = lightmapSampler;
         this.layout = layout;
         this.pipeline = pipeline;
     }
@@ -167,11 +171,18 @@ public final class SodiumChunkPipeline implements AutoCloseable {
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDescriptorSetLayoutBinding.Buffer bindings =
-                    VkDescriptorSetLayoutBinding.calloc(1, stack);
+                    VkDescriptorSetLayoutBinding.calloc(2, stack);
             bindings.get(0).binding(0)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
                     .stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT);
+            // The lightmap, sampled in the vertex stage the way vanilla's
+            // terrain and entity shaders do.
+            bindings.get(1).binding(1)
+                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1)
+                    .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT
+                            | VK10.VK_SHADER_STAGE_FRAGMENT_BIT);
             VkDescriptorSetLayoutCreateInfo setLayoutInfo =
                     VkDescriptorSetLayoutCreateInfo.calloc(stack)
                             .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
@@ -186,7 +197,7 @@ public final class SodiumChunkPipeline implements AutoCloseable {
 
             VkDescriptorPoolSize.Buffer poolSizes = VkDescriptorPoolSize.calloc(1, stack);
             poolSizes.get(0).type(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(1);
+                    .descriptorCount(2);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
                     .maxSets(1)
@@ -227,6 +238,20 @@ public final class SodiumChunkPipeline implements AutoCloseable {
             }
             long sampler = handle.get(0);
 
+            samplerInfo.magFilter(VK10.VK_FILTER_LINEAR)
+                    .minFilter(VK10.VK_FILTER_LINEAR)
+                    .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+            if (VK10.vkCreateSampler(device.device(), samplerInfo, null, handle)
+                    != VK10.VK_SUCCESS) {
+                VK10.vkDestroySampler(device.device(), sampler, null);
+                cleanup(device, descriptorSetLayout, descriptorPool, 0, 0);
+                destroyModules(device, vertexModule, fragmentModule);
+                return null;
+            }
+            long lightmapSampler = handle.get(0);
+
             VkPushConstantRange.Buffer pushRange = VkPushConstantRange.calloc(1, stack);
             pushRange.get(0).stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT)
                     .offset(0).size(PUSH_CONSTANT_BYTES);
@@ -250,22 +275,30 @@ public final class SodiumChunkPipeline implements AutoCloseable {
                 return null;
             }
             return new SodiumChunkPipeline(device, descriptorSetLayout, descriptorPool,
-                    descriptorSet, sampler, layout, pipeline);
+                    descriptorSet, sampler, lightmapSampler, layout, pipeline);
         }
     }
 
-    public void bindAtlas(GpuImage atlas) {
+    public void bindAtlas(GpuImage atlas, GpuImage lightmap) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkDescriptorImageInfo.Buffer imageInfo = VkDescriptorImageInfo.calloc(1, stack);
-            imageInfo.get(0).sampler(sampler).imageView(atlas.view())
+            VkDescriptorImageInfo.Buffer atlasInfo = VkDescriptorImageInfo.calloc(1, stack);
+            atlasInfo.get(0).sampler(sampler).imageView(atlas.view())
                     .imageLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
-            write.get(0).sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+            VkDescriptorImageInfo.Buffer lightInfo = VkDescriptorImageInfo.calloc(1, stack);
+            lightInfo.get(0).sampler(lightmapSampler).imageView(lightmap.view())
+                    .imageLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(2, stack);
+            writes.get(0).sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
                     .dstSet(descriptorSet).dstBinding(0)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
-                    .pImageInfo(imageInfo);
-            VK10.vkUpdateDescriptorSets(device.device(), write, null);
+                    .pImageInfo(atlasInfo);
+            writes.get(1).sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+                    .dstSet(descriptorSet).dstBinding(1)
+                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1)
+                    .pImageInfo(lightInfo);
+            VK10.vkUpdateDescriptorSets(device.device(), writes, null);
         }
     }
 
@@ -302,6 +335,7 @@ public final class SodiumChunkPipeline implements AutoCloseable {
         if (pipeline != VK10.VK_NULL_HANDLE) {
             VK10.vkDestroyPipeline(device.device(), pipeline, null);
         }
+        VK10.vkDestroySampler(device.device(), lightmapSampler, null);
         cleanup(device, descriptorSetLayout, descriptorPool, sampler, layout);
     }
 

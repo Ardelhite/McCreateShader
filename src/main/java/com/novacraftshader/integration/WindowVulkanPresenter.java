@@ -419,12 +419,13 @@ public final class WindowVulkanPresenter {
             return;
         }
         GpuImage atlas = TerrainMirror.atlas();
-        if (atlas == null) {
+        GpuImage lightmap = TerrainMirror.lightmap();
+        if (atlas == null || lightmap == null) {
             return;
         }
         if (!atlasBound) {
-            terrainPipeline.bindAtlas(atlas);
-            translucentPipeline.bindAtlas(atlas);
+            terrainPipeline.bindAtlas(atlas, lightmap);
+            translucentPipeline.bindAtlas(atlas, lightmap);
             atlasBound = true;
         }
 
@@ -465,9 +466,14 @@ public final class WindowVulkanPresenter {
         java.util.List<ImmediateMirror.Draw> draws = ImmediateMirror.draws();
         GpuBuffer arena = ImmediateMirror.arena();
         GpuBuffer quadIndices = TerrainMirror.quadIndexBuffer();
-        if (draws.isEmpty() || arena == null || quadIndices == null) {
+        GpuImage lightmap = TerrainMirror.lightmap();
+        if (draws.isEmpty() || arena == null || quadIndices == null || lightmap == null) {
             return;
         }
+        // Registration writes both bindings, so the lightmap must be known to
+        // the pipeline that owns the descriptor sets before any set is made.
+        immediatePipelines.get(com.novacraftshader.core.EntityPipeline.Kind.ENTITY)
+                .setLightmap(lightmap);
 
         org.joml.Matrix4f mvp = new org.joml.Matrix4f();
         com.novacraftshader.core.EntityPipeline bound = null;
@@ -512,12 +518,13 @@ public final class WindowVulkanPresenter {
             return;
         }
         GpuImage atlas = TerrainMirror.atlas();
-        if (atlas == null) {
+        GpuImage lightmap = TerrainMirror.lightmap();
+        if (atlas == null || lightmap == null) {
             return;
         }
         if (!sodiumAtlasBound) {
-            sodiumPipeline.bindAtlas(atlas);
-            sodiumTranslucentPipeline.bindAtlas(atlas);
+            sodiumPipeline.bindAtlas(atlas, lightmap);
+            sodiumTranslucentPipeline.bindAtlas(atlas, lightmap);
             sodiumAtlasBound = true;
         }
 
