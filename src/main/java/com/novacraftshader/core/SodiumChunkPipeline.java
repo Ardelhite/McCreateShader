@@ -399,7 +399,12 @@ public final class SodiumChunkPipeline implements AutoCloseable {
                 VkPipelineRasterizationStateCreateInfo.calloc(stack)
                         .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO)
                         .polygonMode(VK10.VK_POLYGON_MODE_FILL)
-                        .cullMode(VK10.VK_CULL_MODE_NONE)
+                        // Vanilla culls terrain back faces; without this the
+                        // water surface's two-sided quads double-blend into
+                        // near-opacity. Empirically the game's quads come out
+                        // counter-clockwise in our clip space (the Y flip and
+                        // the game's own winding cancel out).
+                        .cullMode(VK10.VK_CULL_MODE_BACK_BIT)
                         .frontFace(VK10.VK_FRONT_FACE_COUNTER_CLOCKWISE)
                         .lineWidth(1.0f);
 
