@@ -41,6 +41,24 @@ public final class MetalBridge {
     private static native boolean nEncodeSkyFrame(long queue, long layer,
                                                   long pipeline, long buffer,
                                                   int vertexCount);
+    // The frame-scoped surface for multi-pass replay; consumed by the
+    // terrain integration that follows the sky slice.
+    static native long nCreateDepthTexture(long device, int width, int height);
+    static native long nCreateRgbaTexture(long device, int width, int height);
+    static native void nTextureUpload(long texture, int width, int height,
+                                      long dataAddress);
+    static native long nCreateSodiumPipeline(long device, boolean translucent);
+    static native long nCreateDepthState(long device, boolean writeDepth);
+    static native long nBeginFrame(long queue, long layer, long depthTexture);
+    static native void nEncodeSkyPass(long context, long pipeline, long buffer,
+                                      int vertexCount);
+    static native void nEncodeSodiumBatch(long context, long pipeline,
+                                          long depthState, long vertexBuffer,
+                                          long indexBuffer, long atlas,
+                                          long lightmap, long constantsAddress,
+                                          int constantsBytes, int[] indexCounts,
+                                          int[] firstIndices, int[] baseVertices);
+    static native void nEndFrame(long context);
 
     /** Load the dylib and bring up device + queue. Idempotent. */
     public static synchronized boolean ensureLoaded() {
