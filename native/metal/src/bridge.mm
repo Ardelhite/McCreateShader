@@ -212,7 +212,15 @@ Java_com_novacraftshader_metal_MetalBridge_nCreateDepthTexture(JNIEnv *, jclass,
                                          width:(NSUInteger)width
                                         height:(NSUInteger)height
                                      mipmapped:NO];
-    descriptor.storageMode = MTLStorageModePrivate;
+    // Memoryless on Apple GPUs (B4): the depth buffer lives and dies on the
+    // tile -- loadAction is Clear, storeAction DontCare, and nothing samples
+    // it -- so it never needs system memory at all (a 3840x2160 Depth32 is
+    // 33 MB it no longer occupies).
+    if ([device supportsFamily:MTLGPUFamilyApple1]) {
+        descriptor.storageMode = MTLStorageModeMemoryless;
+    } else {
+        descriptor.storageMode = MTLStorageModePrivate;
+    }
     descriptor.usage = MTLTextureUsageRenderTarget;
     id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
     return (jlong)(__bridge_retained void *)texture;
