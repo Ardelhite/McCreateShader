@@ -576,10 +576,23 @@ public final class WindowVulkanPresenter {
         if (draws.isEmpty() || arena == null || quadIndices == null || lightmap == null) {
             return;
         }
-        // Registration writes both bindings, so the lightmap must be known to
-        // the pipeline that owns the descriptor sets before any set is made.
-        immediatePipelines.get(com.novacraftshader.core.EntityPipeline.Kind.ENTITY)
-                .setLightmap(lightmap);
+        // Registration writes all bindings, so the lightmap and overlay must
+        // be known to the pipeline that owns the descriptor sets before any
+        // set is made. Frames with no entity draw fall back to the lightmap
+        // as the overlay placeholder: only the entity shaders sample it.
+        com.novacraftshader.core.EntityPipeline setOwner =
+                immediatePipelines.get(com.novacraftshader.core.EntityPipeline.Kind.ENTITY);
+        setOwner.setLightmap(lightmap);
+        int overlayGlId = 0;
+        for (ImmediateMirror.Draw draw : draws) {
+            if (draw.overlayGlId() != 0) {
+                overlayGlId = draw.overlayGlId();
+                break;
+            }
+        }
+        com.novacraftshader.core.GpuImage overlay =
+                ImmediateMirror.overlayImage(overlayGlId);
+        setOwner.setOverlay(overlay != null ? overlay : lightmap);
 
         org.joml.Matrix4f mvp = new org.joml.Matrix4f();
         com.novacraftshader.core.EntityPipeline bound = null;
@@ -589,7 +602,9 @@ public final class WindowVulkanPresenter {
             boolean isWorldEntity =
                     draw.kind() == com.novacraftshader.core.EntityPipeline.Kind.ENTITY
                     || draw.kind() == com.novacraftshader.core.EntityPipeline
-                            .Kind.ENTITY_TRANSLUCENT;
+                            .Kind.ENTITY_TRANSLUCENT
+                    || draw.kind() == com.novacraftshader.core.EntityPipeline
+                            .Kind.TEXT_WORLD;
             if (isWorldEntity != worldPhase) {
                 continue;
             }

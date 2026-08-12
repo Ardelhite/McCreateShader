@@ -307,7 +307,9 @@ public final class MetalPresenter {
             boolean isWorldEntity =
                     kind == com.novacraftshader.core.EntityPipeline.Kind.ENTITY
                     || kind == com.novacraftshader.core.EntityPipeline
-                            .Kind.ENTITY_TRANSLUCENT;
+                            .Kind.ENTITY_TRANSLUCENT
+                    || kind == com.novacraftshader.core.EntityPipeline
+                            .Kind.TEXT_WORLD;
             if (isWorldEntity != worldPhase) {
                 continue;
             }
@@ -321,6 +323,14 @@ public final class MetalPresenter {
                 texture = mirrored[0];
                 sampler = mirrored[3] != 0 ? samplerClamp : samplerRepeat;
             }
+            long overlay = 0;
+            if (draw.overlayGlId() != 0) {
+                long[] mirroredOverlay =
+                        ImmediateMirror.metalTexture(draw.overlayGlId());
+                if (mirroredOverlay != null) {
+                    overlay = mirroredOverlay[0];
+                }
+            }
             mvp.set(METAL_CLIP_FIX).mul(draw.projection()).mul(draw.modelView());
             mvp.get(0, immediateConstants);
             immediateConstants.putFloat(64, draw.red())
@@ -330,7 +340,7 @@ public final class MetalPresenter {
             MetalBridge.encodeImmediateDraw(context,
                     immediatePipelines[kind.ordinal()], immediateDepthState(kind),
                     arena[0], draw.arenaOffset(), quadIndices, draw.indexCount(),
-                    texture, lightmapTexture, sampler,
+                    texture, lightmapTexture, overlay, sampler,
                     MemoryUtil.memAddress(immediateConstants), 80);
             immediateDrawsLastFrame++;
         }
@@ -340,7 +350,7 @@ public final class MetalPresenter {
     private long immediateDepthState(com.novacraftshader.core.EntityPipeline.Kind kind) {
         return switch (kind) {
             case ENTITY -> depthWriteState;
-            case ENTITY_TRANSLUCENT, PARTICLE -> depthNoWriteState;
+            case ENTITY_TRANSLUCENT, PARTICLE, TEXT_WORLD -> depthNoWriteState;
             default -> depthDisabledState;
         };
     }

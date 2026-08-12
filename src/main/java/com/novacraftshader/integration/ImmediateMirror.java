@@ -60,7 +60,7 @@ public final class ImmediateMirror {
     private static final long INITIAL_ARENA_BYTES = 1 << 20;
 
     /** One recorded immediate draw. */
-    record Draw(long arenaOffset, int indexCount, int textureGlId,
+    record Draw(long arenaOffset, int indexCount, int textureGlId, int overlayGlId,
                 EntityPipeline.Kind kind, Matrix4f modelView, Matrix4f projection,
                 float red, float green, float blue, float alpha) {}
 
@@ -159,6 +159,11 @@ public final class ImmediateMirror {
             texture.image().close();
         }
         textures.clear();
+        if (overlayImage != null) {
+            overlayImage.close();
+            overlayImage = null;
+            overlayImageGlId = 0;
+        }
         pipelineForSets = null;
         if (commands != null) {
             commands.close();
@@ -236,6 +241,16 @@ public final class ImmediateMirror {
         if (kind == EntityPipeline.Kind.ENTITY && blendOn) {
             kind = EntityPipeline.Kind.ENTITY_TRANSLUCENT;
         }
+        Matrix4f projection = RenderSystem.getProjectionMatrix();
+        if (kind == EntityPipeline.Kind.TEXT && projection.m33() == 0f) {
+            // A perspective projection means the text sits in the world --
+            // nameplates, signs -- and must depth-test against terrain.
+            kind = EntityPipeline.Kind.TEXT_WORLD;
+        }
+        // The overlay (hurt flash) rides on texture unit 1 for entity draws.
+        int overlayGlId = kind == EntityPipeline.Kind.ENTITY
+                || kind == EntityPipeline.Kind.ENTITY_TRANSLUCENT
+                ? RenderSystem.getShaderTexture(1) : 0;
 
         // Kind fully resolved; now the bytes go to whichever backend's arena.
         ByteBuffer bytes = mesh.vertexBuffer();
@@ -265,9 +280,9 @@ public final class ImmediateMirror {
             TerrainMirror.ensureQuadCapacity(vertexCount / 4);
         }
         draws.add(new Draw(offset, vertexCount / 4 * 6,
-                RenderSystem.getShaderTexture(0), kind,
+                RenderSystem.getShaderTexture(0), overlayGlId, kind,
                 new Matrix4f(RenderSystem.getModelViewMatrix()),
-                new Matrix4f(RenderSystem.getProjectionMatrix()),
+                new Matrix4f(projection),
                 color[0], color[1], color[2], color[3]));
         capturedMeshes++;
     }
@@ -359,6 +374,32 @@ public final class ImmediateMirror {
         long set = pipelineForSets.registerTexture(image, clamp);
         textures.put(glId, new MirroredTexture(image, clamp, set));
         return set;
+    }
+
+    private static GpuImage overlayImage;
+    private static int overlayImageGlId;
+
+    /**
+     * The mirrored overlay texture (hurt flash), read once per GL id. Static
+     * content -- a white row and a red ramp -- so no refresh is needed.
+     */
+    public static GpuImage overlayImage(int glId) {
+        if (glId == 0) {
+            return overlayImage;
+        }
+        if (overlayImage != null && overlayImageGlId == glId) {
+            return overlayImage;
+        }
+        GpuImage image = readTextureFromGl(glId);
+        if (image != null) {
+            if (overlayImage != null) {
+                retiredImages.add(overlayImage);
+                retiredImagesCountdown = 8;
+            }
+            overlayImage = image;
+            overlayImageGlId = glId;
+        }
+        return overlayImage;
     }
 
     /**

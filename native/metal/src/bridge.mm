@@ -599,27 +599,34 @@ Java_com_novacraftshader_metal_MetalBridge_nEncodeSodiumBatch(JNIEnv *env, jclas
 static NSString *const kImmediateShader = @"#include <metal_stdlib>\n"
         "using namespace metal;\n"
         "struct PushData { float4x4 mvp; float4 tint; };\n"
-        "struct VOut { float4 pos [[position]]; float4 color; float2 uv; };\n"
+        "struct VOut { float4 pos [[position]]; float4 color; float2 uv;\n"
+        "             float4 overlay; };\n"
         "static inline float3 sampleLight(texture2d<float> lightmap, ushort2 raw) {\n"
         "    constexpr sampler ls(filter::linear, address::clamp_to_edge);\n"
         "    float2 lc = clamp(float2(uint2(raw)) / 256.0, 0.03125, 0.96875);\n"
         "    return lightmap.sample(ls, lc).rgb;\n"
         "}\n"
-        // NEW_ENTITY, 36 bytes: pos@0 color@12 uv@16 (overlay@24) light@28.
+        // NEW_ENTITY, 36 bytes: pos@0 color@12 uv@16 overlay@24 light@28.
+        // The overlay (hurt flash) is sampled per vertex like vanilla does.
         "vertex VOut imm_entity(uint vid [[vertex_id]],\n"
         "        device const uchar *verts [[buffer(0)]],\n"
         "        constant PushData &push [[buffer(1)]],\n"
-        "        texture2d<float> lightmap [[texture(1)]]) {\n"
+        "        texture2d<float> lightmap [[texture(1)]],\n"
+        "        texture2d<float> overlay [[texture(2)]]) {\n"
         "    device const uchar *v = verts + vid * 36;\n"
         "    float3 pos = float3(*(device const packed_float3 *)v);\n"
         "    float4 color = float4(*(device const uchar4 *)(v + 12)) / 255.0;\n"
         "    float2 uv = float2(*(device const packed_float2 *)(v + 16));\n"
+        "    ushort2 ov = ushort2(*(device const packed_ushort2 *)(v + 24));\n"
         "    ushort2 raw = ushort2(*(device const packed_ushort2 *)(v + 28));\n"
         "    VOut out;\n"
         "    out.pos = push.mvp * float4(pos, 1.0);\n"
         "    out.color = float4(color.rgb * sampleLight(lightmap, raw), color.a)\n"
         "            * push.tint;\n"
         "    out.uv = uv;\n"
+        "    constexpr sampler os(filter::nearest, address::clamp_to_edge);\n"
+        "    out.overlay = overlay.sample(os,\n"
+        "            (float2(uint2(ov)) + 0.5) / 16.0);\n"
         "    return out;\n"
         "}\n"
         // PARTICLE, 28 bytes: pos@0 uv@12 color@20 light@24.
@@ -637,6 +644,7 @@ static NSString *const kImmediateShader = @"#include <metal_stdlib>\n"
         "    out.color = float4(color.rgb * sampleLight(lightmap, raw), color.a)\n"
         "            * push.tint;\n"
         "    out.uv = uv;\n"
+        "    out.overlay = float4(0.0, 0.0, 0.0, 1.0);\n"
         "    return out;\n"
         "}\n"
         // POSITION_COLOR_TEX_LIGHTMAP (text), 28 bytes: pos@0 color@12 uv@16 light@24.
@@ -654,6 +662,7 @@ static NSString *const kImmediateShader = @"#include <metal_stdlib>\n"
         "    out.color = float4(color.rgb * sampleLight(lightmap, raw), color.a)\n"
         "            * push.tint;\n"
         "    out.uv = uv;\n"
+        "    out.overlay = float4(0.0, 0.0, 0.0, 1.0);\n"
         "    return out;\n"
         "}\n"
         // POSITION_TEX_COLOR, 24 bytes: pos@0 uv@12 color@20. No lightmap.
@@ -668,6 +677,7 @@ static NSString *const kImmediateShader = @"#include <metal_stdlib>\n"
         "    out.pos = push.mvp * float4(pos, 1.0);\n"
         "    out.color = color * push.tint;\n"
         "    out.uv = uv;\n"
+        "    out.overlay = float4(0.0, 0.0, 0.0, 1.0);\n"
         "    return out;\n"
         "}\n"
         // POSITION_COLOR, 16 bytes: pos@0 color@12. Flat fills.
@@ -681,6 +691,7 @@ static NSString *const kImmediateShader = @"#include <metal_stdlib>\n"
         "    out.pos = push.mvp * float4(pos, 1.0);\n"
         "    out.color = color * push.tint;\n"
         "    out.uv = float2(0.0);\n"
+        "    out.overlay = float4(0.0, 0.0, 0.0, 1.0);\n"
         "    return out;\n"
         "}\n"
         // POSITION_TEX, 20 bytes: pos@0 uv@12. The tint is the whole colour.
@@ -694,7 +705,19 @@ static NSString *const kImmediateShader = @"#include <metal_stdlib>\n"
         "    out.pos = push.mvp * float4(pos, 1.0);\n"
         "    out.color = push.tint;\n"
         "    out.uv = uv;\n"
+        "    out.overlay = float4(0.0, 0.0, 0.0, 1.0);\n"
         "    return out;\n"
+        "}\n"
+        "fragment float4 imm_frag_entity(VOut in [[stage_in]],\n"
+        "        texture2d<float> tex [[texture(0)]],\n"
+        "        sampler texSampler [[sampler(0)]]) {\n"
+        "    float4 texel = tex.sample(texSampler, in.uv);\n"
+        "    if (texel.a < 0.1) {\n"
+        "        discard_fragment();\n"
+        "    }\n"
+        "    float4 color = texel * in.color;\n"
+        "    return float4(mix(in.overlay.rgb, color.rgb, in.overlay.a),\n"
+        "            color.a);\n"
         "}\n"
         "fragment float4 imm_frag_tex(VOut in [[stage_in]],\n"
         "        texture2d<float> tex [[texture(0)]],\n"
@@ -730,7 +753,7 @@ Java_com_novacraftshader_metal_MetalBridge_nCreateImmediatePipeline(JNIEnv *, jc
         switch (kind) {
             case 0: case 1: vertexName = @"imm_entity"; break;
             case 2: vertexName = @"imm_particle"; break;
-            case 3: vertexName = @"imm_text"; break;
+            case 3: case 9: vertexName = @"imm_text"; break;
             case 4: vertexName = @"imm_gui_tex"; break;
             case 5: vertexName = @"imm_gui_color"; break;
             default: vertexName = @"imm_gui_blit"; break;
@@ -738,8 +761,9 @@ Java_com_novacraftshader_metal_MetalBridge_nCreateImmediatePipeline(JNIEnv *, jc
         MTLRenderPipelineDescriptor *descriptor =
                 [[MTLRenderPipelineDescriptor alloc] init];
         descriptor.vertexFunction = [library newFunctionWithName:vertexName];
-        descriptor.fragmentFunction = [library newFunctionWithName:
-                kind == 5 ? @"imm_frag_plain" : @"imm_frag_tex"];
+        NSString *fragmentName = kind == 5 ? @"imm_frag_plain"
+                : (kind <= 1 ? @"imm_frag_entity" : @"imm_frag_tex");
+        descriptor.fragmentFunction = [library newFunctionWithName:fragmentName];
         descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
         descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         if (kind != 0) {
@@ -815,6 +839,7 @@ Java_com_novacraftshader_metal_MetalBridge_nEncodeImmediateDraw(JNIEnv *, jclass
                                                                 jint indexCount,
                                                                 jlong textureHandle,
                                                                 jlong lightmapHandle,
+                                                                jlong overlayHandle,
                                                                 jlong samplerHandle,
                                                                 jlong constantsAddress,
                                                                 jint constantsBytes) {
@@ -837,6 +862,10 @@ Java_com_novacraftshader_metal_MetalBridge_nEncodeImmediateDraw(JNIEnv *, jclass
     if (lightmapHandle != 0) {
         [encoder setVertexTexture:(__bridge id<MTLTexture>)(void *)lightmapHandle
                           atIndex:1];
+    }
+    if (overlayHandle != 0) {
+        [encoder setVertexTexture:(__bridge id<MTLTexture>)(void *)overlayHandle
+                          atIndex:2];
     }
     if (textureHandle != 0) {
         [encoder setFragmentTexture:(__bridge id<MTLTexture>)(void *)textureHandle

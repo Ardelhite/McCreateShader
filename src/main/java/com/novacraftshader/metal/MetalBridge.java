@@ -66,8 +66,8 @@ public final class MetalBridge {
                                             long depthState, long vertexBuffer,
                                             long vertexOffset, long indexBuffer,
                                             int indexCount, long texture,
-                                            long lightmap, long sampler,
-                                            long constantsAddress,
+                                            long lightmap, long overlay,
+                                            long sampler, long constantsAddress,
                                             int constantsBytes);
     static native void nEndFrame(long context);
 
@@ -211,11 +211,12 @@ public final class MetalBridge {
                                            long depthState, long vertexBuffer,
                                            long vertexOffset, long indexBuffer,
                                            int indexCount, long texture,
-                                           long lightmap, long sampler,
+                                           long lightmap, long overlay,
+                                           long sampler,
                                            long constantsAddress, int constantsBytes) {
         nEncodeImmediateDraw(context, pipeline, depthState, vertexBuffer,
-                vertexOffset, indexBuffer, indexCount, texture, lightmap, sampler,
-                constantsAddress, constantsBytes);
+                vertexOffset, indexBuffer, indexCount, texture, lightmap,
+                overlay, sampler, constantsAddress, constantsBytes);
     }
 
     public static void endFrame(long context) {
