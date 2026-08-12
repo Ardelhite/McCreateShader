@@ -51,6 +51,17 @@ public final class TextureUpdateMirror {
     public static void capture(int target, int level, int x, int y,
                                int width, int height, int format, int type,
                                long pixels) {
+        long timing = MirrorTiming.begin();
+        try {
+            captureInner(target, level, x, y, width, height, format, type, pixels);
+        } finally {
+            MirrorTiming.end("texSubImage.capture", timing);
+        }
+    }
+
+    private static void captureInner(int target, int level, int x, int y,
+                                     int width, int height, int format, int type,
+                                     long pixels) {
         if (!anyRegistered || target != GL11.GL_TEXTURE_2D || level != 0
                 || pixels == 0 || width <= 0 || height <= 0) {
             return;

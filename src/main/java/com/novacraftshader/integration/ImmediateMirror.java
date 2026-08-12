@@ -180,6 +180,15 @@ public final class ImmediateMirror {
 
     /** An immediate mesh is about to be drawn by GL; mirror it if entity-like. */
     public static void capture(MeshData mesh) {
+        long timing = MirrorTiming.begin();
+        try {
+            captureInner(mesh);
+        } finally {
+            MirrorTiming.end("immediate.capture", timing);
+        }
+    }
+
+    private static void captureInner(MeshData mesh) {
         // The lightmap sniff must run even when this mirror is not installed:
         // the Metal backend needs the GL name too, and entity draws are the
         // one moment unit 2 reliably holds it.
@@ -307,6 +316,15 @@ public final class ImmediateMirror {
      * mirroring it on first sight. Null when the texture cannot be read.
      */
     public static long[] metalTexture(int glId) {
+        long timing = MirrorTiming.begin();
+        try {
+            return metalTextureInner(glId);
+        } finally {
+            MirrorTiming.end("immediate.metalTexture", timing);
+        }
+    }
+
+    private static long[] metalTextureInner(int glId) {
         long[] existing = metalTextures.get(glId);
         if (existing != null) {
             return existing;
@@ -429,12 +447,12 @@ public final class ImmediateMirror {
             refreshTextures();
         }
         if (metalMode) {
-            // Small textures are cheap and often live -- a minimap renders
-            // into its texture every frame -- so they refresh on a fast
-            // cadence; the big ones keep the slow one.
-            if (frames % 10 == 0) {
-                refreshMetalTextures(frames % 60 != 0);
-            }
+            // Budgeted, not batched: each glGetTexImage drains the whole GL
+            // pipeline, and a bulk refresh measured 106 ms on a modpack --
+            // with the drain's cost surfacing in the game's own render time
+            // right after the flip. Two textures per frame, round robin,
+            // keeps every mirror fresh within a second without ever stalling.
+            refreshMetalTexturesBudgeted(2);
             int pending = metalRetired.size();
             for (int i = 0; i < pending; i++) {
                 long[] entry = metalRetired.pollFirst();
@@ -453,13 +471,28 @@ public final class ImmediateMirror {
      * texture so font atlases and animated sprites stay current; a size change
      * means the GL name was recycled, so the entry drops for a lazy remake.
      */
-    private static void refreshMetalTextures(boolean smallOnly) {
+    private static int refreshCursor;
+
+    private static void refreshMetalTexturesBudgeted(int budget) {
+        long timing = MirrorTiming.begin();
+        try {
+            refreshMetalTexturesInner(budget);
+        } finally {
+            MirrorTiming.end("immediate.refreshTextures", timing);
+        }
+    }
+
+    private static void refreshMetalTexturesInner(int budget) {
+        if (metalTextures.isEmpty()) {
+            return;
+        }
+        List<Integer> ids = new ArrayList<>(metalTextures.keySet());
         List<Integer> stale = new ArrayList<>();
-        for (Map.Entry<Integer, long[]> entry : metalTextures.entrySet()) {
-            long[] mirrored = entry.getValue();
-            if (smallOnly && (mirrored[1] > 1024 || mirrored[2] > 1024)) {
-                continue;
-            }
+        int count = Math.min(budget, ids.size());
+        for (int i = 0; i < count; i++) {
+            Integer id = ids.get(refreshCursor++ % ids.size());
+            long[] mirrored = metalTextures.get(id);
+            Map.Entry<Integer, long[]> entry = Map.entry(id, mirrored);
             int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
             try {
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, entry.getKey());

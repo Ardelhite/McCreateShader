@@ -213,6 +213,15 @@ public final class TerrainMirror {
 
     /** A mesh is being uploaded to GL; mirror it if it is terrain. */
     public static void captureMesh(VertexBuffer key, MeshData mesh) {
+        long timing = MirrorTiming.begin();
+        try {
+            captureMeshInner(key, mesh);
+        } finally {
+            MirrorTiming.end("terrain.captureMesh", timing);
+        }
+    }
+
+    private static void captureMeshInner(VertexBuffer key, MeshData mesh) {
         if (allocator == null && !metalMode) {
             return;
         }
@@ -277,6 +286,18 @@ public final class TerrainMirror {
 
     /** A terrain pass is being drawn; record it if it is one of ours. */
     public static void captureSolidPass(RenderType type, double cameraX, double cameraY,
+                                        double cameraZ, Matrix4f view, Matrix4f projection,
+                                        Iterable<SectionRenderDispatcher.RenderSection> visible) {
+        long timing = MirrorTiming.begin();
+        try {
+            captureSolidPassInner(type, cameraX, cameraY, cameraZ, view,
+                    projection, visible);
+        } finally {
+            MirrorTiming.end("terrain.capturePass", timing);
+        }
+    }
+
+    private static void captureSolidPassInner(RenderType type, double cameraX, double cameraY,
                                         double cameraZ, Matrix4f view, Matrix4f projection,
                                         Iterable<SectionRenderDispatcher.RenderSection> visible) {
         if (allocator == null && !metalMode) {

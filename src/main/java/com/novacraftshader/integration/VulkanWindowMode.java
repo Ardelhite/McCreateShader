@@ -199,8 +199,11 @@ public final class VulkanWindowMode {
             return;
         }
         if (shadowWindow != 0) {
+            long swapTiming = MirrorTiming.begin();
             GLFW.glfwSwapBuffers(shadowWindow);
+            MirrorTiming.end("flip.shadowSwap", swapTiming);
         }
+        long flipTiming = MirrorTiming.begin();
         MetalPresenter metal = metalPresenter;
         if (metal != null) {
             metal.frame();
@@ -222,5 +225,6 @@ public final class VulkanWindowMode {
         if (SodiumTerrainMirror.isInstalled()) {
             SodiumTerrainMirror.endFrame();
         }
+        MirrorTiming.end("flip.presentAndMirrors", flipTiming);
     }
 }

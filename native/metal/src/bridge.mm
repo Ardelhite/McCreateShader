@@ -8,6 +8,7 @@
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
 #include <jni.h>
+#include <atomic>
 
 extern "C" {
 
@@ -960,6 +961,8 @@ Java_com_novacraftshader_metal_MetalBridge_nEncodeImmediateDraw(JNIEnv *, jclass
                  indexBufferOffset:0];
 }
 
+static std::atomic<double> gLastGpuMs{0.0};
+
 JNIEXPORT void JNICALL
 Java_com_novacraftshader_metal_MetalBridge_nEndFrame(JNIEnv *, jclass,
                                                      jlong contextHandle) {
@@ -973,9 +976,18 @@ Java_com_novacraftshader_metal_MetalBridge_nEndFrame(JNIEnv *, jclass,
                 (__bridge_transfer id<CAMetalDrawable>)context->drawable;
         [encoder endEncoding];
         [commands presentDrawable:drawable];
+        [commands addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+            gLastGpuMs.store((completed.GPUEndTime - completed.GPUStartTime)
+                    * 1000.0);
+        }];
         [commands commit];
     }
     delete context;
+}
+
+JNIEXPORT jdouble JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nLastGpuMs(JNIEnv *, jclass) {
+    return gLastGpuMs.load();
 }
 
 }

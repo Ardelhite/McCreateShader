@@ -90,6 +90,7 @@ public final class MetalBridge {
                                             long sampler, long constantsAddress,
                                             int constantsBytes);
     static native void nEndFrame(long context);
+    static native double nLastGpuMs();
 
     /** Load the dylib and bring up device + queue. Idempotent. */
     public static synchronized boolean ensureLoaded() {
@@ -301,6 +302,11 @@ public final class MetalBridge {
 
     public static void endFrame(long context) {
         nEndFrame(context);
+    }
+
+    /** GPU time of the most recently completed frame, in milliseconds. */
+    public static double lastGpuMs() {
+        return nLastGpuMs();
     }
 
     /** Release a native handle obtained from this bridge. Render thread. */

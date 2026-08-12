@@ -190,6 +190,8 @@ public final class MetalPresenter {
         report.put("terrainBatchesLastFrame", terrainBatchesLastFrame);
         report.put("immediateDrawsLastFrame", immediateDrawsLastFrame);
         report.put("stageMs", new java.util.LinkedHashMap<>(stageMs));
+        report.put("mirrorMs", MirrorTiming.reportAndReset());
+        report.put("gpuFrameMs", Math.round(MetalBridge.lastGpuMs() * 100.0) / 100.0);
         report.put("gpuCulling", icbEnabled
                 ? icbOpaqueCount + " opaque + " + icbTranslucentCount
                         + " translucent sections via ICB"
