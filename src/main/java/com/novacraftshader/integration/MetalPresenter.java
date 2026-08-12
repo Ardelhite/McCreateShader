@@ -125,6 +125,16 @@ public final class MetalPresenter {
     private java.nio.ByteBuffer immediateConstants;
     private long frames;
     private long terrainBatchesLastFrame;
+    /** Per-stage CPU milliseconds of the last presented frame (EMA-free). */
+    private final java.util.LinkedHashMap<String, Double> stageMs =
+            new java.util.LinkedHashMap<>();
+    private long stageStart;
+
+    private void lap(String stage) {
+        long now = System.nanoTime();
+        stageMs.put(stage, (now - stageStart) / 1_000_000.0);
+        stageStart = now;
+    }
     private long immediateDrawsLastFrame;
     private final float[] gridFloats = new float[SkyGrid.FLOAT_COUNT];
     private int layerWidth;
@@ -179,6 +189,7 @@ public final class MetalPresenter {
         report.put("skippedFrames", skipped);
         report.put("terrainBatchesLastFrame", terrainBatchesLastFrame);
         report.put("immediateDrawsLastFrame", immediateDrawsLastFrame);
+        report.put("stageMs", new java.util.LinkedHashMap<>(stageMs));
         report.put("gpuCulling", icbEnabled
                 ? icbOpaqueCount + " opaque + " + icbTranslucentCount
                         + " translucent sections via ICB"
@@ -343,11 +354,16 @@ public final class MetalPresenter {
         lastPresentNanos = now;
 
         frames++;
+        stageStart = System.nanoTime();
         ensureDepthTexture(Math.round(width * scale), Math.round(height * scale));
+        lap("depth");
         refreshTextures();
+        lap("textures");
         writeSkyVertices(width, height);
+        lap("sky-cpu");
 
         long context = MetalBridge.beginFrame(metalLayer);
+        lap("acquire");
         if (context == 0) {
             return "";
         }
@@ -366,9 +382,11 @@ public final class MetalPresenter {
             icbConstantsAddress = icbConstantsAddresses[icbSlot];
         }
         boolean indirect = icbEnabled && prepareVanillaIndirect(context);
+        lap("icb-prepare");
         MetalBridge.beginRenderPass(context, depthTexture);
         MetalBridge.encodeSkyPass(context, skyPipeline, depthWriteState,
                 vertexBuffer, SkyGrid.VERTEX_COUNT);
+        lap("sky-encode");
         // The Vulkan graph's order: opaque terrain, then world entities so
         // translucent water can veil them, then the rest (particles, GUI).
         if (indirect) {
@@ -389,7 +407,9 @@ public final class MetalPresenter {
         }
         encodeSodiumTerrain(context, true);
         encodeImmediate(context, false);
+        lap("encode");
         MetalBridge.endFrame(context);
+        lap("submit");
         return null;
     }
 
