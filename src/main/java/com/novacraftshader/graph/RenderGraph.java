@@ -22,11 +22,14 @@ import java.util.List;
  *       for.</li>
  * </ul>
  *
- * <p>What it deliberately does not do yet: dependency-derived ordering,
- * transient resource lifetimes and barrier derivation. Today every pass reads
- * and writes the single frame target in declaration order, so the declared
- * order <em>is</em> the dependency order; the richer graph earns its way in
- * when a second render target exists to schedule around.
+ * <p>Plan B1: passes may declare the resources they read and write. From
+ * those declarations the graph derives the hazard barriers -- when a pass
+ * reads a resource another pass wrote, the backend's {@link BarrierEmitter}
+ * is invoked once, right before the reader records -- and computes each
+ * resource's first-use/last-use lifetime, which is what transient aliasing
+ * will consume when a second render target exists. Passes without
+ * declarations keep today's behaviour: declaration order is execution order
+ * either way (reordering earns its way in with the second target too).
  */
 public final class RenderGraph {
 
@@ -43,13 +46,77 @@ public final class RenderGraph {
     /** How long a pass took to record on the CPU. */
     public record PassTiming(String name, double cpuMillis) {}
 
-    private record Pass(String name, Recorder recorder) {}
+    /**
+     * A named frame resource. Transient resources live only within the frame
+     * -- the depth buffer is the canonical one (memoryless on Apple GPUs);
+     * their computed lifetimes are the input to future aliasing.
+     */
+    public static final class ResourceHandle {
+        final String name;
+        final boolean transientLifetime;
+        int firstUse = -1;
+        int lastUse = -1;
+        int lastWriter = -1;
+        boolean barrierEmitted;
+
+        private ResourceHandle(String name, boolean transientLifetime) {
+            this.name = name;
+            this.transientLifetime = transientLifetime;
+        }
+
+        public String name() {
+            return name;
+        }
+    }
+
+    /**
+     * Emits one hazard transition for the backend: {@code resource} was
+     * written by {@code fromPass} and is about to be read by {@code toPass}.
+     */
+    public interface BarrierEmitter {
+        void emit(ResourceHandle resource, String fromPass, String toPass,
+                  VkCommandBuffer commandBuffer);
+    }
+
+    private static final ResourceHandle[] NONE = new ResourceHandle[0];
+
+    private record Pass(String name, ResourceHandle[] reads,
+                        ResourceHandle[] writes, Recorder recorder) {}
 
     private final List<Pass> passes = new ArrayList<>();
+    private final List<ResourceHandle> resources = new ArrayList<>();
+    private BarrierEmitter barrierEmitter;
+
+    /** Declare a frame-lifetime resource the passes will reference. */
+    public ResourceHandle resource(String name) {
+        ResourceHandle handle = new ResourceHandle(name, false);
+        resources.add(handle);
+        return handle;
+    }
+
+    /** As above, but scoped strictly to this frame (aliasing candidate). */
+    public ResourceHandle transientResource(String name) {
+        ResourceHandle handle = new ResourceHandle(name, true);
+        resources.add(handle);
+        return handle;
+    }
+
+    /** The backend's barrier hook; derived hazards call it during record. */
+    public RenderGraph barriers(BarrierEmitter emitter) {
+        this.barrierEmitter = emitter;
+        return this;
+    }
 
     /** Declare the next pass. Order of declaration is order of execution. */
     public RenderGraph pass(String name, Recorder recorder) {
-        passes.add(new Pass(name, recorder));
+        passes.add(new Pass(name, NONE, NONE, recorder));
+        return this;
+    }
+
+    /** Declare the next pass with its resource accesses. */
+    public RenderGraph pass(String name, ResourceHandle[] reads,
+                            ResourceHandle[] writes, Recorder recorder) {
+        passes.add(new Pass(name, reads, writes, recorder));
         return this;
     }
 
@@ -64,6 +131,23 @@ public final class RenderGraph {
         for (int i = 0; i < passes.size(); i++) {
             Pass pass = passes.get(i);
             long started = System.nanoTime();
+            // Derived hazards: a read after a write gets exactly one barrier,
+            // emitted here rather than hand-placed inside a pass body.
+            for (ResourceHandle read : pass.reads()) {
+                touch(read, i);
+                if (read.lastWriter >= 0 && !read.barrierEmitted
+                        && barrierEmitter != null) {
+                    barrierEmitter.emit(read,
+                            passes.get(read.lastWriter).name(), pass.name(),
+                            commandBuffer);
+                    read.barrierEmitted = true;
+                }
+            }
+            for (ResourceHandle write : pass.writes()) {
+                touch(write, i);
+                write.lastWriter = i;
+                write.barrierEmitted = false;
+            }
             pass.recorder.record(commandBuffer);
             if (hook != null) {
                 hook.afterPass(i, commandBuffer);
@@ -72,6 +156,30 @@ public final class RenderGraph {
                     (System.nanoTime() - started) / 1_000_000.0));
         }
         return timings;
+    }
+
+    private static void touch(ResourceHandle resource, int passIndex) {
+        if (resource.firstUse < 0) {
+            resource.firstUse = passIndex;
+        }
+        resource.lastUse = passIndex;
+    }
+
+    /**
+     * Each declared resource's computed lifetime as
+     * {@code name -> "firstPass..lastPass (transient)"}, for the report and
+     * as the seed of transient aliasing.
+     */
+    public java.util.Map<String, String> resourceLifetimes() {
+        java.util.Map<String, String> lifetimes = new java.util.LinkedHashMap<>();
+        for (ResourceHandle resource : resources) {
+            String range = resource.firstUse < 0 ? "unused"
+                    : passes.get(resource.firstUse).name() + ".."
+                            + passes.get(resource.lastUse).name();
+            lifetimes.put(resource.name,
+                    range + (resource.transientLifetime ? " (transient)" : ""));
+        }
+        return lifetimes;
     }
 
     /** The declared pass names, in execution order. */

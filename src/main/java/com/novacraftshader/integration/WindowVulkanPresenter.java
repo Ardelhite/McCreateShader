@@ -123,6 +123,7 @@ public final class WindowVulkanPresenter {
     private long terrainDrawsLastFrame;
     private volatile java.util.List<com.novacraftshader.graph.RenderGraph.PassTiming>
             lastPassTimings;
+    private volatile java.util.Map<String, String> lastResourceLifetimes;
 
     private final ArrayDeque<CommandPool.Submission> inFlight = new ArrayDeque<>();
     private final ArrayDeque<int[]> inFlightQuerySlots = new ArrayDeque<>();
@@ -201,6 +202,10 @@ public final class WindowVulkanPresenter {
                         Math.round(timing.cpuMillis() * 1000.0) / 1000.0);
             }
             report.put("passRecordMs", passes);
+        }
+        java.util.Map<String, String> lifetimes = lastResourceLifetimes;
+        if (lifetimes != null) {
+            report.put("graphResources", lifetimes);
         }
         java.util.Map<String, Double> gpu = lastGpuPassMs;
         report.put("gpuMs", queryPool == VK10.VK_NULL_HANDLE
@@ -394,11 +399,33 @@ public final class WindowVulkanPresenter {
         }
         GpuBuffer skyVertices = vertexSlots[imageIndex];
 
-        // The frame as a declared pass list; see RenderGraph for what this
-        // buys now and what it is growing into.
+        // The frame as a declared pass list with its resources; the graph
+        // derives the colour hazard barrier from the declarations (B1)
+        // instead of a pass hand-placing it.
         com.novacraftshader.graph.RenderGraph graph =
-                new com.novacraftshader.graph.RenderGraph()
-                .pass("frame-begin", commandBuffer -> {
+                new com.novacraftshader.graph.RenderGraph();
+        com.novacraftshader.graph.RenderGraph.ResourceHandle colorRes =
+                graph.resource("frame-color");
+        com.novacraftshader.graph.RenderGraph.ResourceHandle depthRes =
+                graph.transientResource("frame-depth");
+        com.novacraftshader.graph.RenderGraph.ResourceHandle swapchainRes =
+                graph.resource("swapchain-image");
+        com.novacraftshader.graph.RenderGraph.ResourceHandle[] colorDepth =
+                {colorRes, depthRes};
+        com.novacraftshader.graph.RenderGraph.ResourceHandle[] none = {};
+        graph.barriers((resource, fromPass, toPass, commandBuffer) -> {
+                    // Only the frame colour crosses a hazard today: written as
+                    // an attachment through frame-end, read by the blit.
+                    if (resource == colorRes) {
+                        target.color().transition(commandBuffer,
+                                VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                VK10.VK_ACCESS_TRANSFER_READ_BIT);
+                    }
+                })
+                .pass("frame-begin", none, colorDepth, commandBuffer -> {
                     // WAR fences against the previous frame; see
                     // MetalLayerBridge for why the colour transition is
                     // recorded here with real stages.
@@ -416,24 +443,32 @@ public final class WindowVulkanPresenter {
                             0, null, null, null);
                     target.begin(commandBuffer);
                 })
-                .pass("sky", commandBuffer ->
+                .pass("sky", none, colorDepth, commandBuffer ->
                         pipeline.draw(commandBuffer, skyVertices, SkyGrid.VERTEX_COUNT))
-                .pass("terrain-opaque", cmd -> recordTerrain(cmd, false))
-                .pass("sodium-opaque", cmd -> recordSodiumTerrain(cmd, false))
-                .pass("entities", cmd -> recordImmediate(cmd, true))
-                .pass("terrain-translucent", cmd -> recordTerrain(cmd, true))
-                .pass("sodium-translucent", cmd -> recordSodiumTerrain(cmd, true))
-                .pass("immediate-rest", cmd -> recordImmediate(cmd, false))
-                .pass("frame-end", commandBuffer -> {
-                    target.end(commandBuffer);
-                    target.color().transition(commandBuffer,
-                            VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                            VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                            VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                            VK10.VK_ACCESS_TRANSFER_READ_BIT);
-                })
-                .pass("present-blit", commandBuffer -> {
+                .pass("terrain-opaque", none, colorDepth,
+                        cmd -> recordTerrain(cmd, false))
+                .pass("sodium-opaque", none, colorDepth,
+                        cmd -> recordSodiumTerrain(cmd, false))
+                .pass("entities", none, colorDepth,
+                        cmd -> recordImmediate(cmd, true))
+                .pass("terrain-translucent", none, colorDepth,
+                        cmd -> recordTerrain(cmd, true))
+                .pass("sodium-translucent", none, colorDepth,
+                        cmd -> recordSodiumTerrain(cmd, true))
+                .pass("immediate-rest", none, colorDepth,
+                        cmd -> recordImmediate(cmd, false))
+                // Ends the render pass; the colour transition to TRANSFER_SRC
+                // is no longer here -- the graph derives it from frame-end's
+                // write and present-blit's read.
+                .pass("frame-end", none, new com.novacraftshader.graph
+                                .RenderGraph.ResourceHandle[]{colorRes},
+                        commandBuffer -> target.end(commandBuffer))
+                .pass("present-blit",
+                        new com.novacraftshader.graph.RenderGraph
+                                .ResourceHandle[]{colorRes},
+                        new com.novacraftshader.graph.RenderGraph
+                                .ResourceHandle[]{swapchainRes},
+                        commandBuffer -> {
                     MetalLayerBridge.transition(commandBuffer, swapchain.image(imageIndex),
                             VK10.VK_IMAGE_LAYOUT_UNDEFINED,
                             VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -464,6 +499,7 @@ public final class WindowVulkanPresenter {
                         VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, base);
             }
             lastPassTimings = graph.record(commandBuffer);
+            lastResourceLifetimes = graph.resourceLifetimes();
             if (querySlot >= 0) {
                 VK10.vkCmdWriteTimestamp(commandBuffer,
                         VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
