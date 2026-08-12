@@ -69,10 +69,26 @@ public final class MetalPresenter {
     private static final int ICB_CAPACITY = 8192;
     private static final int DRAW_REF_BYTES = 64;
     private static final int ICB_CONSTANT_BYTES = 128;
+    /**
+     * The ICB, draw refs and constants rotate through three slots: the frame
+     * being written must never touch the buffers a queued frame's cull
+     * dispatch or executeCommands still reads on the GPU. A single set
+     * crashed in the wild (command-buffer completion touching freed state)
+     * once frames got long enough to overlap.
+     */
+    private static final int ICB_SLOTS = 3;
     private boolean icbEnabled;
     private long cullPipeline;
     private long icbOpaquePipeline;
     private long icbTranslucentPipeline;
+    private final long[] icbSlots = new long[ICB_SLOTS];
+    private final long[] icbIds = new long[ICB_SLOTS];
+    private final long[] drawRefsBuffers = new long[ICB_SLOTS];
+    private final long[] drawRefsContentsSlots = new long[ICB_SLOTS];
+    private final long[] icbConstantsBuffers = new long[ICB_SLOTS];
+    private final long[] icbConstantsContentsSlots = new long[ICB_SLOTS];
+    private final long[] icbConstantsAddresses = new long[ICB_SLOTS];
+    private int icbSlot;
     private long icb;
     private long icbId;
     private long drawRefsBuffer;
@@ -177,10 +193,21 @@ public final class MetalPresenter {
 
     /** Release native objects. Render thread only. */
     public void close() {
+        for (int i = 0; i < ICB_SLOTS; i++) {
+            for (long handle : new long[]{icbSlots[i], drawRefsBuffers[i],
+                    icbConstantsBuffers[i]}) {
+                if (handle != 0) {
+                    MetalBridge.release(handle);
+                }
+            }
+            icbSlots[i] = 0;
+            drawRefsBuffers[i] = 0;
+            icbConstantsBuffers[i] = 0;
+        }
         for (long handle : new long[]{depthTexture, sodiumOpaquePipeline,
                 sodiumTranslucentPipeline, vanillaOpaquePipeline,
                 vanillaTranslucentPipeline, cullPipeline, icbOpaquePipeline,
-                icbTranslucentPipeline, icb, drawRefsBuffer, icbConstantsBuffer,
+                icbTranslucentPipeline,
                 depthWriteState, depthNoWriteState,
                 depthDisabledState, samplerRepeat, samplerClamp,
                 atlasTexture, lightmapTexture}) {
@@ -321,6 +348,16 @@ public final class MetalPresenter {
         immediateDrawsLastFrame = 0;
         // GPU culling records before the render pass opens: blit reset +
         // compute encode into the ICB, all in this frame's command buffer.
+        if (icbEnabled) {
+            icbSlot = (icbSlot + 1) % ICB_SLOTS;
+            icb = icbSlots[icbSlot];
+            icbId = icbIds[icbSlot];
+            drawRefsBuffer = drawRefsBuffers[icbSlot];
+            drawRefsContents = drawRefsContentsSlots[icbSlot];
+            icbConstantsBuffer = icbConstantsBuffers[icbSlot];
+            icbConstantsContents = icbConstantsContentsSlots[icbSlot];
+            icbConstantsAddress = icbConstantsAddresses[icbSlot];
+        }
         boolean indirect = icbEnabled && prepareVanillaIndirect(context);
         MetalBridge.beginRenderPass(context, depthTexture);
         MetalBridge.encodeSkyPass(context, skyPipeline, depthWriteState,
@@ -880,19 +917,27 @@ public final class MetalPresenter {
         cullPipeline = MetalBridge.createCullPipeline();
         icbOpaquePipeline = MetalBridge.createIcbTerrainPipeline(false);
         icbTranslucentPipeline = MetalBridge.createIcbTerrainPipeline(true);
-        icb = MetalBridge.createIcb(ICB_CAPACITY);
-        drawRefsBuffer = MetalBridge.createSharedBuffer(
-                (long) ICB_CAPACITY * DRAW_REF_BYTES);
-        icbConstantsBuffer = MetalBridge.createSharedBuffer(
-                (long) ICB_CAPACITY * ICB_CONSTANT_BYTES);
         icbEnabled = cullPipeline != 0 && icbOpaquePipeline != 0
-                && icbTranslucentPipeline != 0 && icb != 0
-                && drawRefsBuffer != 0 && icbConstantsBuffer != 0;
+                && icbTranslucentPipeline != 0;
+        for (int i = 0; icbEnabled && i < ICB_SLOTS; i++) {
+            icbSlots[i] = MetalBridge.createIcb(ICB_CAPACITY);
+            drawRefsBuffers[i] = MetalBridge.createSharedBuffer(
+                    (long) ICB_CAPACITY * DRAW_REF_BYTES);
+            icbConstantsBuffers[i] = MetalBridge.createSharedBuffer(
+                    (long) ICB_CAPACITY * ICB_CONSTANT_BYTES);
+            if (icbSlots[i] == 0 || drawRefsBuffers[i] == 0
+                    || icbConstantsBuffers[i] == 0) {
+                icbEnabled = false;
+                break;
+            }
+            icbIds[i] = MetalBridge.icbGpuId(icbSlots[i]);
+            drawRefsContentsSlots[i] = MetalBridge.bufferContents(drawRefsBuffers[i]);
+            icbConstantsContentsSlots[i] =
+                    MetalBridge.bufferContents(icbConstantsBuffers[i]);
+            icbConstantsAddresses[i] =
+                    MetalBridge.bufferGpuAddress(icbConstantsBuffers[i]);
+        }
         if (icbEnabled) {
-            icbId = MetalBridge.icbGpuId(icb);
-            drawRefsContents = MetalBridge.bufferContents(drawRefsBuffer);
-            icbConstantsContents = MetalBridge.bufferContents(icbConstantsBuffer);
-            icbConstantsAddress = MetalBridge.bufferGpuAddress(icbConstantsBuffer);
             cullParams = MemoryUtil.memAlloc(120);
         } else {
             LOGGER.warn("GPU culling unavailable; vanilla terrain stays on the "
