@@ -61,6 +61,32 @@ public final class MetalPresenter {
     private long vanillaTranslucentPipeline;
     private final int[] singleCount = new int[1];
     private static final int[] SINGLE_ZERO = {0};
+
+    // ---- GPU frustum culling + indirect draw (B4). The vanilla sections go
+    // through one compute cull that encodes an indirect command buffer; the
+    // render pass replays each phase with a single executeCommands call. When
+    // any piece fails to build, the per-draw loop below remains the path.
+    private static final int ICB_CAPACITY = 8192;
+    private static final int DRAW_REF_BYTES = 64;
+    private static final int ICB_CONSTANT_BYTES = 128;
+    private boolean icbEnabled;
+    private long cullPipeline;
+    private long icbOpaquePipeline;
+    private long icbTranslucentPipeline;
+    private long icb;
+    private long icbId;
+    private long drawRefsBuffer;
+    private long drawRefsContents;
+    private long icbConstantsBuffer;
+    private long icbConstantsContents;
+    private long icbConstantsAddress;
+    private java.nio.ByteBuffer cullParams;
+    private int icbOpaqueCount;
+    private int icbTranslucentCount;
+    private long[] icbResidencyBuffers = new long[0];
+    private long[] icbResidencyTextures = new long[2];
+    private final java.util.ArrayList<Long> residencyScratch = new java.util.ArrayList<>();
+    private final org.joml.Vector4f planeScratch = new org.joml.Vector4f();
     private long depthWriteState;
     private long depthNoWriteState;
     private long atlasTexture;
@@ -134,6 +160,10 @@ public final class MetalPresenter {
         report.put("skippedFrames", skipped);
         report.put("terrainBatchesLastFrame", terrainBatchesLastFrame);
         report.put("immediateDrawsLastFrame", immediateDrawsLastFrame);
+        report.put("gpuCulling", icbEnabled
+                ? icbOpaqueCount + " opaque + " + icbTranslucentCount
+                        + " translucent sections via ICB"
+                : "off");
         report.put("sodiumTerrain", SodiumTerrainMirror.report());
         report.put("terrain", TerrainMirror.report());
         report.put("immediate", ImmediateMirror.report());
@@ -149,7 +179,9 @@ public final class MetalPresenter {
     public void close() {
         for (long handle : new long[]{depthTexture, sodiumOpaquePipeline,
                 sodiumTranslucentPipeline, vanillaOpaquePipeline,
-                vanillaTranslucentPipeline, depthWriteState, depthNoWriteState,
+                vanillaTranslucentPipeline, cullPipeline, icbOpaquePipeline,
+                icbTranslucentPipeline, icb, drawRefsBuffer, icbConstantsBuffer,
+                depthWriteState, depthNoWriteState,
                 depthDisabledState, samplerRepeat, samplerClamp,
                 atlasTexture, lightmapTexture}) {
             if (handle != 0) {
@@ -170,6 +202,17 @@ public final class MetalPresenter {
         sodiumTranslucentPipeline = 0;
         vanillaOpaquePipeline = 0;
         vanillaTranslucentPipeline = 0;
+        cullPipeline = 0;
+        icbOpaquePipeline = 0;
+        icbTranslucentPipeline = 0;
+        icb = 0;
+        drawRefsBuffer = 0;
+        icbConstantsBuffer = 0;
+        icbEnabled = false;
+        if (cullParams != null) {
+            MemoryUtil.memFree(cullParams);
+            cullParams = null;
+        }
         depthWriteState = 0;
         depthNoWriteState = 0;
         atlasTexture = 0;
@@ -270,24 +313,183 @@ public final class MetalPresenter {
         refreshTextures();
         writeSkyVertices(width, height);
 
-        long context = MetalBridge.beginFrame(metalLayer, depthTexture);
+        long context = MetalBridge.beginFrame(metalLayer);
         if (context == 0) {
             return "";
         }
+        terrainBatchesLastFrame = 0;
+        immediateDrawsLastFrame = 0;
+        // GPU culling records before the render pass opens: blit reset +
+        // compute encode into the ICB, all in this frame's command buffer.
+        boolean indirect = icbEnabled && prepareVanillaIndirect(context);
+        MetalBridge.beginRenderPass(context, depthTexture);
         MetalBridge.encodeSkyPass(context, skyPipeline, depthWriteState,
                 vertexBuffer, SkyGrid.VERTEX_COUNT);
         // The Vulkan graph's order: opaque terrain, then world entities so
         // translucent water can veil them, then the rest (particles, GUI).
-        terrainBatchesLastFrame = 0;
-        immediateDrawsLastFrame = 0;
-        encodeVanillaTerrain(context, false);
+        if (indirect) {
+            MetalBridge.executeIcb(context, icbOpaquePipeline, depthWriteState,
+                    icb, 0, icbOpaqueCount, icbResidencyBuffers,
+                    icbResidencyTextures);
+        } else {
+            encodeVanillaTerrain(context, false);
+        }
         encodeSodiumTerrain(context, false);
         encodeImmediate(context, true);
-        encodeVanillaTerrain(context, true);
+        if (indirect) {
+            MetalBridge.executeIcb(context, icbTranslucentPipeline,
+                    depthNoWriteState, icb, icbOpaqueCount, icbTranslucentCount,
+                    icbResidencyBuffers, icbResidencyTextures);
+        } else {
+            encodeVanillaTerrain(context, true);
+        }
         encodeSodiumTerrain(context, true);
         encodeImmediate(context, false);
         MetalBridge.endFrame(context);
         return null;
+    }
+
+    /**
+     * Record this frame's vanilla sections as bindless draw refs + constants,
+     * then dispatch the cull that encodes the survivors into the ICB. Opaque
+     * sections take ICB slots [0, opaqueCount), translucent the range after,
+     * so each phase executes its own contiguous range.
+     *
+     * @return false when there is nothing to draw indirectly this frame
+     */
+    private boolean prepareVanillaIndirect(long context) {
+        icbOpaqueCount = 0;
+        icbTranslucentCount = 0;
+        if (atlasTexture == 0 || lightmapTexture == 0
+                || !TerrainMirror.isMetalMode()) {
+            return false;
+        }
+        java.util.List<TerrainMirror.Pass> passes = TerrainMirror.passes();
+        long quadIndices = SodiumTerrainMirror.metalQuadIndexBuffer();
+        if (passes.isEmpty() || quadIndices == 0) {
+            return false;
+        }
+        long atlasId = MetalBridge.textureGpuId(atlasTexture);
+        long lightmapId = MetalBridge.textureGpuId(lightmapTexture);
+        org.joml.Matrix4f base = new org.joml.Matrix4f();
+        org.joml.Matrix4f model = new org.joml.Matrix4f();
+        org.joml.Matrix4f planesFrom = null;
+        residencyScratch.clear();
+
+        int slot = 0;
+        for (int phase = 0; phase < 2; phase++) {
+            boolean translucent = phase == 1;
+            for (TerrainMirror.Pass pass : passes) {
+                if (pass.translucent() != translucent) {
+                    continue;
+                }
+                base.set(METAL_CLIP_FIX).mul(pass.projection()).mul(pass.view());
+                if (planesFrom == null) {
+                    planesFrom = new org.joml.Matrix4f(base);
+                }
+                for (TerrainMirror.SectionDraw section : pass.sections()) {
+                    long[] mesh = TerrainMirror.metalMesh(section.key());
+                    if (mesh == null || slot >= ICB_CAPACITY) {
+                        continue;
+                    }
+                    long constantsAt = icbConstantsContents
+                            + (long) slot * ICB_CONSTANT_BYTES;
+                    base.translate(section.offsetX(), section.offsetY(),
+                            section.offsetZ(), model);
+                    writeMatrix(model, constantsAt);
+                    MemoryUtil.memPutFloat(constantsAt + 64, section.offsetX());
+                    MemoryUtil.memPutFloat(constantsAt + 68, section.offsetY());
+                    MemoryUtil.memPutFloat(constantsAt + 72, section.offsetZ());
+                    MemoryUtil.memPutFloat(constantsAt + 76, 0f);
+                    MemoryUtil.memPutFloat(constantsAt + 80, pass.fogColor()[0]);
+                    MemoryUtil.memPutFloat(constantsAt + 84, pass.fogColor()[1]);
+                    MemoryUtil.memPutFloat(constantsAt + 88, pass.fogColor()[2]);
+                    MemoryUtil.memPutFloat(constantsAt + 92, pass.fogColor()[3]);
+                    MemoryUtil.memPutFloat(constantsAt + 96, pass.fogStart());
+                    MemoryUtil.memPutFloat(constantsAt + 100, pass.fogEnd());
+                    MemoryUtil.memPutFloat(constantsAt + 104, pass.fogShape());
+                    MemoryUtil.memPutFloat(constantsAt + 108, 0f);
+                    MemoryUtil.memPutLong(constantsAt + 112, atlasId);
+                    MemoryUtil.memPutLong(constantsAt + 120, lightmapId);
+
+                    long refAt = drawRefsContents + (long) slot * DRAW_REF_BYTES;
+                    MemoryUtil.memPutLong(refAt, mesh[3]);
+                    MemoryUtil.memPutLong(refAt + 8, icbConstantsAddress
+                            + (long) slot * ICB_CONSTANT_BYTES);
+                    MemoryUtil.memPutFloat(refAt + 16, section.offsetX());
+                    MemoryUtil.memPutFloat(refAt + 20, section.offsetY());
+                    MemoryUtil.memPutFloat(refAt + 24, section.offsetZ());
+                    MemoryUtil.memPutFloat(refAt + 28, 0f);
+                    MemoryUtil.memPutFloat(refAt + 32, section.offsetX() + 16f);
+                    MemoryUtil.memPutFloat(refAt + 36, section.offsetY() + 16f);
+                    MemoryUtil.memPutFloat(refAt + 40, section.offsetZ() + 16f);
+                    MemoryUtil.memPutFloat(refAt + 44, 0f);
+                    MemoryUtil.memPutInt(refAt + 48, (int) mesh[2]);
+                    MemoryUtil.memPutInt(refAt + 52, 0);
+                    MemoryUtil.memPutInt(refAt + 56, 0);
+                    MemoryUtil.memPutInt(refAt + 60, 0);
+
+                    residencyScratch.add(mesh[0]);
+                    slot++;
+                    if (translucent) {
+                        icbTranslucentCount++;
+                    } else {
+                        icbOpaqueCount++;
+                    }
+                }
+            }
+        }
+        if (slot == 0 || planesFrom == null) {
+            return false;
+        }
+
+        // Every draw sees the same camera; one plane set culls the frame.
+        for (int i = 0; i < 6; i++) {
+            planesFrom.frustumPlane(i, planeScratch);
+            cullParams.putFloat(i * 16, planeScratch.x)
+                    .putFloat(i * 16 + 4, planeScratch.y)
+                    .putFloat(i * 16 + 8, planeScratch.z)
+                    .putFloat(i * 16 + 12, planeScratch.w);
+        }
+        cullParams.putLong(96, MetalBridge.bufferGpuAddress(quadIndices));
+        cullParams.putLong(104, icbId);
+        cullParams.putInt(112, slot);
+        cullParams.putInt(116, 0);
+
+        residencyScratch.add(icbConstantsBuffer);
+        residencyScratch.add(quadIndices);
+        if (icbResidencyBuffers.length != residencyScratch.size()) {
+            icbResidencyBuffers = new long[residencyScratch.size()];
+        }
+        for (int i = 0; i < icbResidencyBuffers.length; i++) {
+            icbResidencyBuffers[i] = residencyScratch.get(i);
+        }
+        icbResidencyTextures[0] = atlasTexture;
+        icbResidencyTextures[1] = lightmapTexture;
+
+        MetalBridge.dispatchCull(context, cullPipeline, icb, drawRefsBuffer,
+                MemoryUtil.memAddress(cullParams), 120, slot);
+        terrainBatchesLastFrame += slot;
+        return true;
+    }
+
+    private static void writeMatrix(org.joml.Matrix4f matrix, long address) {
+        MemoryUtil.memPutFloat(address, matrix.m00());
+        MemoryUtil.memPutFloat(address + 4, matrix.m01());
+        MemoryUtil.memPutFloat(address + 8, matrix.m02());
+        MemoryUtil.memPutFloat(address + 12, matrix.m03());
+        MemoryUtil.memPutFloat(address + 16, matrix.m10());
+        MemoryUtil.memPutFloat(address + 20, matrix.m11());
+        MemoryUtil.memPutFloat(address + 24, matrix.m12());
+        MemoryUtil.memPutFloat(address + 28, matrix.m13());
+        MemoryUtil.memPutFloat(address + 32, matrix.m20());
+        MemoryUtil.memPutFloat(address + 36, matrix.m21());
+        MemoryUtil.memPutFloat(address + 40, matrix.m22());
+        MemoryUtil.memPutFloat(address + 44, matrix.m23());
+        MemoryUtil.memPutFloat(address + 48, matrix.m30());
+        MemoryUtil.memPutFloat(address + 52, matrix.m31());
+        MemoryUtil.memPutFloat(address + 56, matrix.m32());
+        MemoryUtil.memPutFloat(address + 60, matrix.m33());
     }
 
     /** Replay the immediate mirror: world entities first, the rest later. */
@@ -674,6 +876,27 @@ public final class MetalPresenter {
         vanillaTranslucentPipeline = MetalBridge.createTerrainPipeline(true);
         if (vanillaOpaquePipeline == 0 || vanillaTranslucentPipeline == 0) {
             return "The Metal vanilla terrain pipelines did not compile; see the log.";
+        }
+        cullPipeline = MetalBridge.createCullPipeline();
+        icbOpaquePipeline = MetalBridge.createIcbTerrainPipeline(false);
+        icbTranslucentPipeline = MetalBridge.createIcbTerrainPipeline(true);
+        icb = MetalBridge.createIcb(ICB_CAPACITY);
+        drawRefsBuffer = MetalBridge.createSharedBuffer(
+                (long) ICB_CAPACITY * DRAW_REF_BYTES);
+        icbConstantsBuffer = MetalBridge.createSharedBuffer(
+                (long) ICB_CAPACITY * ICB_CONSTANT_BYTES);
+        icbEnabled = cullPipeline != 0 && icbOpaquePipeline != 0
+                && icbTranslucentPipeline != 0 && icb != 0
+                && drawRefsBuffer != 0 && icbConstantsBuffer != 0;
+        if (icbEnabled) {
+            icbId = MetalBridge.icbGpuId(icb);
+            drawRefsContents = MetalBridge.bufferContents(drawRefsBuffer);
+            icbConstantsContents = MetalBridge.bufferContents(icbConstantsBuffer);
+            icbConstantsAddress = MetalBridge.bufferGpuAddress(icbConstantsBuffer);
+            cullParams = MemoryUtil.memAlloc(120);
+        } else {
+            LOGGER.warn("GPU culling unavailable; vanilla terrain stays on the "
+                    + "per-draw path.");
         }
         depthWriteState = MetalBridge.createDepthState(true, true);
         depthNoWriteState = MetalBridge.createDepthState(false, true);

@@ -195,7 +195,7 @@ Java_com_novacraftshader_metal_MetalBridge_nEncodeSkyFrame(JNIEnv *, jclass,
 
 struct NCFrameContext {
     void *commandBuffer;   // id<MTLCommandBuffer>, retained
-    void *encoder;         // id<MTLRenderCommandEncoder>, retained
+    void *encoder;         // id<MTLRenderCommandEncoder>, retained (after nBeginRenderPass)
     void *drawable;        // id<CAMetalDrawable>, retained
 };
 
@@ -479,11 +479,13 @@ Java_com_novacraftshader_metal_MetalBridge_nCreateDepthState(JNIEnv *, jclass,
     return (jlong)(__bridge_retained void *)state;
 }
 
+// Acquire the drawable and open the command buffer. The render encoder is
+// NOT created yet: GPU culling (a blit reset + compute dispatch) has to be
+// recorded before the render pass, in this same command buffer.
 JNIEXPORT jlong JNICALL
 Java_com_novacraftshader_metal_MetalBridge_nBeginFrame(JNIEnv *, jclass,
                                                        jlong queueHandle,
-                                                       jlong layerHandle,
-                                                       jlong depthTextureHandle) {
+                                                       jlong layerHandle) {
     @autoreleasepool {
         id<MTLCommandQueue> queue =
                 (__bridge id<MTLCommandQueue>)(void *)queueHandle;
@@ -492,6 +494,26 @@ Java_com_novacraftshader_metal_MetalBridge_nBeginFrame(JNIEnv *, jclass,
         if (drawable == nil) {
             return 0;
         }
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        NCFrameContext *context = new NCFrameContext();
+        context->commandBuffer = (__bridge_retained void *)commands;
+        context->encoder = nullptr;
+        context->drawable = (__bridge_retained void *)drawable;
+        return (jlong)context;
+    }
+}
+
+// Open the frame's single render pass (colour + depth clear).
+JNIEXPORT void JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nBeginRenderPass(JNIEnv *, jclass,
+                                                            jlong contextHandle,
+                                                            jlong depthTextureHandle) {
+    NCFrameContext *context = (NCFrameContext *)contextHandle;
+    @autoreleasepool {
+        id<MTLCommandBuffer> commands =
+                (__bridge id<MTLCommandBuffer>)context->commandBuffer;
+        id<CAMetalDrawable> drawable =
+                (__bridge id<CAMetalDrawable>)context->drawable;
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = drawable.texture;
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -504,15 +526,9 @@ Java_com_novacraftshader_metal_MetalBridge_nBeginFrame(JNIEnv *, jclass,
             pass.depthAttachment.clearDepth = 1.0;
             pass.depthAttachment.storeAction = MTLStoreActionDontCare;
         }
-        id<MTLCommandBuffer> commands = [queue commandBuffer];
         id<MTLRenderCommandEncoder> encoder =
                 [commands renderCommandEncoderWithDescriptor:pass];
-
-        NCFrameContext *context = new NCFrameContext();
-        context->commandBuffer = (__bridge_retained void *)commands;
         context->encoder = (__bridge_retained void *)encoder;
-        context->drawable = (__bridge_retained void *)drawable;
-        return (jlong)context;
     }
 }
 
@@ -907,6 +923,322 @@ Java_com_novacraftshader_metal_MetalBridge_nEndFrame(JNIEnv *, jclass,
         [commands commit];
     }
     delete context;
+}
+
+}
+
+// ---- GPU frustum culling + indirect draw (B4) ----
+//
+// One compute dispatch culls every recorded vanilla section against the
+// frustum and, for the survivors, writes the draw straight into an indirect
+// command buffer; the render pass then replays the whole phase with a single
+// executeCommandsInBuffer. Metal 3 bindless carries the per-draw resources:
+// buffer GPU addresses and texture resource IDs written by the CPU into the
+// draw-ref and constants blocks, declared as real pointer/texture fields in
+// MSL. Culled slots simply stay unencoded -- a blit reset each frame makes
+// them no-ops.
+
+static NSString *const kCullShader = @"#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct DrawRef {\n"
+        "    device const void *vertexBuffer;\n"   // gpuAddress, written by CPU
+        "    device const void *constants;\n"
+        "    float4 aabbMin;\n"
+        "    float4 aabbMax;\n"
+        "    uint indexCount;\n"
+        "    uint pad0; uint pad1; uint pad2;\n"
+        "};\n"
+        "struct CullParams {\n"
+        "    float4 planes[6];\n"
+        "    device const uint *quadIndices;\n"
+        "    command_buffer icb;\n"          // bindless: gpuResourceID from CPU
+        "    uint count;\n"
+        "    uint pad;\n"
+        "};\n"
+        "kernel void cull_encode(uint tid [[thread_position_in_grid]],\n"
+        "        device const DrawRef *draws [[buffer(0)]],\n"
+        "        constant CullParams &params [[buffer(1)]]) {\n"
+        "    if (tid >= params.count) {\n"
+        "        return;\n"
+        "    }\n"
+        "    DrawRef d = draws[tid];\n"
+        "    for (uint p = 0; p < 6; p++) {\n"
+        "        float4 pl = params.planes[p];\n"
+        "        float3 v = float3(pl.x > 0.0 ? d.aabbMax.x : d.aabbMin.x,\n"
+        "                          pl.y > 0.0 ? d.aabbMax.y : d.aabbMin.y,\n"
+        "                          pl.z > 0.0 ? d.aabbMax.z : d.aabbMin.z);\n"
+        "        if (dot(pl.xyz, v) + pl.w < 0.0) {\n"
+        "            return;\n"
+        "        }\n"
+        "    }\n"
+        "    render_command cmd(params.icb, tid);\n"
+        "    cmd.set_vertex_buffer(d.vertexBuffer, 0);\n"
+        "    cmd.set_vertex_buffer(d.constants, 1);\n"
+        "    cmd.set_fragment_buffer(d.constants, 1);\n"
+        "    cmd.draw_indexed_primitives(primitive_type::triangle,\n"
+        "            d.indexCount, params.quadIndices, 1, 0, 0);\n"
+        "}\n";
+
+// The vanilla BLOCK shaders again, with the textures moved into the push
+// block as bindless fields: indirect draws do not see encoder texture
+// bindings, so the constants carry everything.
+static NSString *const kVanillaIcbShader = @"#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct BlockVertex {\n"
+        "    packed_float3 position;\n"
+        "    uchar4 color;\n"
+        "    packed_float2 uv;\n"
+        "    packed_ushort2 light;\n"
+        "};\n"
+        "struct PushData {\n"
+        "    float4x4 mvp;\n"
+        "    float4 sectionOffset;\n"
+        "    float4 fogColor;\n"
+        "    float4 fogParams;\n"
+        "    texture2d<float> atlas;\n"
+        "    texture2d<float> lightmap;\n"
+        "};\n"
+        "struct VOut {\n"
+        "    float4 pos [[position]];\n"
+        "    float4 color;\n"
+        "    float2 uv;\n"
+        "    float fog;\n"
+        "};\n"
+        "vertex VOut block_vertex_icb(uint vid [[vertex_id]],\n"
+        "        device const uchar *raw [[buffer(0)]],\n"
+        "        constant PushData &push [[buffer(1)]]) {\n"
+        "    device const BlockVertex *v = (device const BlockVertex *)(raw + vid * 32);\n"
+        "    float3 position = float3(v->position);\n"
+        "    VOut out;\n"
+        "    out.pos = push.mvp * float4(position, 1.0);\n"
+        "    constexpr sampler ls(filter::linear, address::clamp_to_edge);\n"
+        "    float2 lc = clamp(float2(uint2(ushort2(v->light))) / 256.0,\n"
+        "            0.03125, 0.96875);\n"
+        "    float3 light = push.lightmap.sample(ls, lc).rgb;\n"
+        "    out.color = float4(float3(v->color.rgb) / 255.0 * light,\n"
+        "            float(v->color.a) / 255.0);\n"
+        "    out.uv = float2(v->uv);\n"
+        "    float3 rel = position + push.sectionOffset.xyz;\n"
+        "    float dist = push.fogParams.z > 0.5\n"
+        "            ? max(length(rel.xz), abs(rel.y))\n"
+        "            : length(rel);\n"
+        "    out.fog = clamp((push.fogParams.y - dist)\n"
+        "            / (push.fogParams.y - push.fogParams.x), 0.0, 1.0);\n"
+        "    return out;\n"
+        "}\n"
+        "fragment float4 block_fragment_icb(VOut in [[stage_in]],\n"
+        "        constant PushData &push [[buffer(1)]]) {\n"
+        "    constexpr sampler atlasSampler(filter::nearest, address::repeat);\n"
+        "    float4 texel = push.atlas.sample(atlasSampler, in.uv);\n"
+        "    if (texel.a < 0.1) {\n"
+        "        discard_fragment();\n"
+        "    }\n"
+        "    float4 color = texel * in.color;\n"
+        "    return float4(mix(push.fogColor.rgb, color.rgb, in.fog), color.a);\n"
+        "}\n";
+
+extern "C" {
+
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nCreateCullPipeline(JNIEnv *, jclass,
+                                                               jlong deviceHandle) {
+    @autoreleasepool {
+        id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)deviceHandle;
+        NSError *error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:kCullShader
+                                                      options:nil
+                                                        error:&error];
+        if (library == nil) {
+            NSLog(@"novacraftmetal: cull shader failed: %@", error);
+            return 0;
+        }
+        id<MTLComputePipelineState> state = [device
+                newComputePipelineStateWithFunction:
+                        [library newFunctionWithName:@"cull_encode"]
+                                              error:&error];
+        if (state == nil) {
+            NSLog(@"novacraftmetal: cull pipeline failed: %@", error);
+            return 0;
+        }
+        return (jlong)(__bridge_retained void *)state;
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nCreateIcbTerrainPipeline(JNIEnv *, jclass,
+                                                                     jlong deviceHandle,
+                                                                     jboolean translucent) {
+    @autoreleasepool {
+        id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)deviceHandle;
+        NSError *error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:kVanillaIcbShader
+                                                      options:nil
+                                                        error:&error];
+        if (library == nil) {
+            NSLog(@"novacraftmetal: icb terrain shader failed: %@", error);
+            return 0;
+        }
+        MTLRenderPipelineDescriptor *descriptor =
+                [[MTLRenderPipelineDescriptor alloc] init];
+        descriptor.vertexFunction = [library newFunctionWithName:@"block_vertex_icb"];
+        descriptor.fragmentFunction = [library newFunctionWithName:@"block_fragment_icb"];
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        descriptor.supportIndirectCommandBuffers = YES;
+        if (translucent) {
+            descriptor.colorAttachments[0].blendingEnabled = YES;
+            descriptor.colorAttachments[0].sourceRGBBlendFactor =
+                    MTLBlendFactorSourceAlpha;
+            descriptor.colorAttachments[0].destinationRGBBlendFactor =
+                    MTLBlendFactorOneMinusSourceAlpha;
+            descriptor.colorAttachments[0].sourceAlphaBlendFactor =
+                    MTLBlendFactorOne;
+            descriptor.colorAttachments[0].destinationAlphaBlendFactor =
+                    MTLBlendFactorOneMinusSourceAlpha;
+        }
+        id<MTLRenderPipelineState> state =
+                [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        if (state == nil) {
+            NSLog(@"novacraftmetal: icb terrain pipeline failed: %@", error);
+            return 0;
+        }
+        return (jlong)(__bridge_retained void *)state;
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nCreateIcb(JNIEnv *, jclass,
+                                                      jlong deviceHandle,
+                                                      jint maxCommands) {
+    @autoreleasepool {
+        id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)deviceHandle;
+        MTLIndirectCommandBufferDescriptor *descriptor =
+                [[MTLIndirectCommandBufferDescriptor alloc] init];
+        descriptor.commandTypes = MTLIndirectCommandTypeDrawIndexed;
+        descriptor.inheritPipelineState = YES;
+        descriptor.inheritBuffers = NO;
+        descriptor.maxVertexBufferBindCount = 2;
+        descriptor.maxFragmentBufferBindCount = 2;
+        id<MTLIndirectCommandBuffer> icb = [device
+                newIndirectCommandBufferWithDescriptor:descriptor
+                                       maxCommandCount:(NSUInteger)maxCommands
+                                               options:0];
+        return (jlong)(__bridge_retained void *)icb;
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nBufferGpuAddress(JNIEnv *, jclass,
+                                                             jlong bufferHandle) {
+    id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)(void *)bufferHandle;
+    return (jlong)buffer.gpuAddress;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nTextureGpuId(JNIEnv *, jclass,
+                                                         jlong textureHandle) {
+    id<MTLTexture> texture = (__bridge id<MTLTexture>)(void *)textureHandle;
+    MTLResourceID rid = texture.gpuResourceID;
+    return (jlong)rid._impl;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nIcbGpuId(JNIEnv *, jclass,
+                                                     jlong icbHandle) {
+    id<MTLIndirectCommandBuffer> icb =
+            (__bridge id<MTLIndirectCommandBuffer>)(void *)icbHandle;
+    MTLResourceID rid = icb.gpuResourceID;
+    return (jlong)rid._impl;
+}
+
+// Reset the used ICB range, then cull-and-encode it in one dispatch. Runs
+// before nBeginRenderPass on the frame's command buffer.
+JNIEXPORT void JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nDispatchCull(JNIEnv *, jclass,
+                                                         jlong contextHandle,
+                                                         jlong cullPipelineHandle,
+                                                         jlong icbHandle,
+                                                         jlong drawRefsBufferHandle,
+                                                         jlong paramsAddress,
+                                                         jint paramsBytes,
+                                                         jint count) {
+    NCFrameContext *context = (NCFrameContext *)contextHandle;
+    @autoreleasepool {
+        id<MTLCommandBuffer> commands =
+                (__bridge id<MTLCommandBuffer>)context->commandBuffer;
+        id<MTLIndirectCommandBuffer> icb =
+                (__bridge id<MTLIndirectCommandBuffer>)(void *)icbHandle;
+        id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+        [blit resetCommandsInBuffer:icb withRange:NSMakeRange(0, (NSUInteger)count)];
+        [blit endEncoding];
+
+        id<MTLComputeCommandEncoder> compute = [commands computeCommandEncoder];
+        id<MTLComputePipelineState> pipeline =
+                (__bridge id<MTLComputePipelineState>)(void *)cullPipelineHandle;
+        [compute setComputePipelineState:pipeline];
+        [compute setBuffer:(__bridge id<MTLBuffer>)(void *)drawRefsBufferHandle
+                    offset:0
+                   atIndex:0];
+        [compute setBytes:(const void *)paramsAddress
+                   length:(NSUInteger)paramsBytes
+                  atIndex:1];
+        // The ICB reaches the kernel bindlessly (its gpuResourceID sits in
+        // the params block), so residency is declared here explicitly.
+        [compute useResource:icb usage:MTLResourceUsageWrite];
+        NSUInteger width = pipeline.threadExecutionWidth;
+        [compute dispatchThreads:MTLSizeMake((NSUInteger)count, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
+        [compute endEncoding];
+    }
+}
+
+// Execute a culled phase: one call replays every surviving section.
+JNIEXPORT void JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nExecuteIcb(JNIEnv *env, jclass,
+                                                       jlong contextHandle,
+                                                       jlong pipelineHandle,
+                                                       jlong depthStateHandle,
+                                                       jlong icbHandle,
+                                                       jint base,
+                                                       jint count,
+                                                       jlongArray residencyBuffers,
+                                                       jlongArray residencyTextures) {
+    if (count <= 0) {
+        return;
+    }
+    NCFrameContext *context = (NCFrameContext *)contextHandle;
+    @autoreleasepool {
+        id<MTLRenderCommandEncoder> encoder =
+                (__bridge id<MTLRenderCommandEncoder>)context->encoder;
+        [encoder setRenderPipelineState:
+                (__bridge id<MTLRenderPipelineState>)(void *)pipelineHandle];
+        [encoder setDepthStencilState:
+                (__bridge id<MTLDepthStencilState>)(void *)depthStateHandle];
+        [encoder setCullMode:MTLCullModeBack];
+        [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
+
+        jsize bufferCount = env->GetArrayLength(residencyBuffers);
+        jlong *buffers = env->GetLongArrayElements(residencyBuffers, nullptr);
+        for (jsize i = 0; i < bufferCount; i++) {
+            [encoder useResource:(__bridge id<MTLBuffer>)(void *)buffers[i]
+                           usage:MTLResourceUsageRead
+                          stages:MTLRenderStageVertex | MTLRenderStageFragment];
+        }
+        env->ReleaseLongArrayElements(residencyBuffers, buffers, JNI_ABORT);
+        jsize textureCount = env->GetArrayLength(residencyTextures);
+        jlong *textures = env->GetLongArrayElements(residencyTextures, nullptr);
+        for (jsize i = 0; i < textureCount; i++) {
+            [encoder useResource:(__bridge id<MTLTexture>)(void *)textures[i]
+                           usage:MTLResourceUsageRead
+                          stages:MTLRenderStageVertex | MTLRenderStageFragment];
+        }
+        env->ReleaseLongArrayElements(residencyTextures, textures, JNI_ABORT);
+
+        [encoder executeCommandsInBuffer:
+                (__bridge id<MTLIndirectCommandBuffer>)(void *)icbHandle
+                               withRange:NSMakeRange((NSUInteger)base,
+                                                     (NSUInteger)count)];
+    }
 }
 
 }

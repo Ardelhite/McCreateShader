@@ -53,7 +53,22 @@ public final class MetalBridge {
     static native long nCreateSamplerState(long device, boolean clamp);
     static native long nCreateDepthState(long device, boolean writeDepth,
                                          boolean testDepth);
-    static native long nBeginFrame(long queue, long layer, long depthTexture);
+    static native long nBeginFrame(long queue, long layer);
+    static native void nBeginRenderPass(long context, long depthTexture);
+    // GPU frustum culling + indirect draw (B4).
+    static native long nCreateCullPipeline(long device);
+    static native long nCreateIcbTerrainPipeline(long device, boolean translucent);
+    static native long nCreateIcb(long device, int maxCommands);
+    static native long nBufferGpuAddress(long buffer);
+    static native long nTextureGpuId(long texture);
+    static native long nIcbGpuId(long icb);
+    static native void nDispatchCull(long context, long cullPipeline, long icb,
+                                     long drawRefsBuffer, long paramsAddress,
+                                     int paramsBytes, int count);
+    static native void nExecuteIcb(long context, long pipeline, long depthState,
+                                   long icb, int base, int count,
+                                   long[] residencyBuffers,
+                                   long[] residencyTextures);
     static native void nEncodeSkyPass(long context, long pipeline, long depthState,
                                       long buffer, int vertexCount);
     static native void nEncodeSodiumBatch(long context, long pipeline,
@@ -187,8 +202,52 @@ public final class MetalBridge {
         return ensureLoaded() ? nCreateSamplerState(device, clamp) : 0;
     }
 
-    public static long beginFrame(long layer, long depthTexture) {
-        return nBeginFrame(queue, layer, depthTexture);
+    public static long beginFrame(long layer) {
+        return nBeginFrame(queue, layer);
+    }
+
+    public static void beginRenderPass(long context, long depthTexture) {
+        nBeginRenderPass(context, depthTexture);
+    }
+
+    // ---- GPU culling + indirect draw ----
+
+    public static long createCullPipeline() {
+        return ensureLoaded() ? nCreateCullPipeline(device) : 0;
+    }
+
+    public static long createIcbTerrainPipeline(boolean translucent) {
+        return ensureLoaded() ? nCreateIcbTerrainPipeline(device, translucent) : 0;
+    }
+
+    public static long createIcb(int maxCommands) {
+        return ensureLoaded() ? nCreateIcb(device, maxCommands) : 0;
+    }
+
+    public static long bufferGpuAddress(long buffer) {
+        return nBufferGpuAddress(buffer);
+    }
+
+    public static long textureGpuId(long texture) {
+        return nTextureGpuId(texture);
+    }
+
+    public static long icbGpuId(long icb) {
+        return nIcbGpuId(icb);
+    }
+
+    public static void dispatchCull(long context, long cullPipeline, long icb,
+                                    long drawRefsBuffer, long paramsAddress,
+                                    int paramsBytes, int count) {
+        nDispatchCull(context, cullPipeline, icb, drawRefsBuffer, paramsAddress,
+                paramsBytes, count);
+    }
+
+    public static void executeIcb(long context, long pipeline, long depthState,
+                                  long icb, int base, int count,
+                                  long[] residencyBuffers, long[] residencyTextures) {
+        nExecuteIcb(context, pipeline, depthState, icb, base, count,
+                residencyBuffers, residencyTextures);
     }
 
     public static void encodeSkyPass(long context, long pipeline, long depthState,

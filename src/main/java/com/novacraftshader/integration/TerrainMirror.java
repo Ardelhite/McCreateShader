@@ -237,7 +237,8 @@ public final class TerrainMirror {
                     byteCount);
             int metalVertexCount = state.vertexCount();
             metalMeshes.put(key, new long[]{buffer, metalVertexCount,
-                    metalVertexCount / 4 * 6});
+                    metalVertexCount / 4 * 6,
+                    com.novacraftshader.metal.MetalBridge.bufferGpuAddress(buffer)});
             meshesMirrored++;
             meshBytesMirrored += byteCount;
             SodiumTerrainMirror.ensureMetalQuadCapacity(metalVertexCount / 4);
@@ -353,7 +354,7 @@ public final class TerrainMirror {
         return meshes.get(key);
     }
 
-    /** The Metal mirror of a section as {buffer, vertexCount, indexCount}. */
+    /** Metal mirror of a section: {buffer, vertexCount, indexCount, gpuAddress}. */
     public static long[] metalMesh(VertexBuffer key) {
         return metalMeshes.get(key);
     }
