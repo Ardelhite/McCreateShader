@@ -45,6 +45,11 @@ public final class MetalBridge {
     // terrain integration that follows the sky slice.
     static native long nCreateDepthTexture(long device, int width, int height);
     static native long nCreateRgbaTexture(long device, int width, int height);
+    static native long nCreateRgbaTextureMipmapped(long device, int width, int height);
+    static native void nTextureUploadRegion(long texture, int x, int y, int width,
+                                            int height, long dataAddress,
+                                            long sourceRowBytes);
+    static native void nGenerateMipmaps(long queue, long texture);
     static native void nTextureUpload(long texture, int width, int height,
                                       long dataAddress);
     static native long nCreateSodiumPipeline(long device, boolean translucent);
@@ -173,6 +178,22 @@ public final class MetalBridge {
 
     public static long createRgbaTexture(int width, int height) {
         return ensureLoaded() ? nCreateRgbaTexture(device, width, height) : 0;
+    }
+
+    /** A mipmapped RGBA texture; regenerate mips after level-0 updates. */
+    public static long createRgbaTextureMipmapped(int width, int height) {
+        return ensureLoaded() ? nCreateRgbaTextureMipmapped(device, width, height) : 0;
+    }
+
+    public static void textureUploadRegion(long texture, int x, int y, int width,
+                                           int height, long dataAddress,
+                                           long sourceRowBytes) {
+        nTextureUploadRegion(texture, x, y, width, height, dataAddress,
+                sourceRowBytes);
+    }
+
+    public static void generateMipmaps(long texture) {
+        nGenerateMipmaps(queue, texture);
     }
 
     public static void textureUpload(long texture, int width, int height,

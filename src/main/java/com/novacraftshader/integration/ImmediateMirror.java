@@ -429,8 +429,11 @@ public final class ImmediateMirror {
             refreshTextures();
         }
         if (metalMode) {
-            if (frames % 60 == 0) {
-                refreshMetalTextures();
+            // Small textures are cheap and often live -- a minimap renders
+            // into its texture every frame -- so they refresh on a fast
+            // cadence; the big ones keep the slow one.
+            if (frames % 10 == 0) {
+                refreshMetalTextures(frames % 60 != 0);
             }
             int pending = metalRetired.size();
             for (int i = 0; i < pending; i++) {
@@ -450,10 +453,13 @@ public final class ImmediateMirror {
      * texture so font atlases and animated sprites stay current; a size change
      * means the GL name was recycled, so the entry drops for a lazy remake.
      */
-    private static void refreshMetalTextures() {
+    private static void refreshMetalTextures(boolean smallOnly) {
         List<Integer> stale = new ArrayList<>();
         for (Map.Entry<Integer, long[]> entry : metalTextures.entrySet()) {
             long[] mirrored = entry.getValue();
+            if (smallOnly && (mirrored[1] > 1024 || mirrored[2] > 1024)) {
+                continue;
+            }
             int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
             try {
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, entry.getKey());

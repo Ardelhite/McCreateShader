@@ -20,8 +20,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(BufferUploader.class)
 public abstract class BufferUploaderMixin {
 
-    @Inject(method = "_drawWithShader", at = @At("HEAD"))
+    @Inject(method = "_drawWithShader", at = @At("HEAD"), cancellable = true)
     private static void novacraftshader$mirrorImmediate(MeshData meshData, CallbackInfo ci) {
         ImmediateMirror.capture(meshData);
+        if (com.novacraftshader.graphics.RenderPath.suppressMirroredDraw()) {
+            // The mesh was built for this draw and would leak unclosed.
+            meshData.close();
+            ci.cancel();
+        }
     }
 }

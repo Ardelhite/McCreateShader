@@ -108,6 +108,9 @@ public final class MetalPresenter {
     private long atlasTexture;
     private int atlasWidth;
     private int atlasHeight;
+    private int atlasGlIdRegistered;
+    private boolean atlasMipsDirty;
+    private long lastMipRegenFrame;
     private java.nio.ByteBuffer atlasScratch;
     private long lightmapTexture;
     private int lightmapWidth;
@@ -244,6 +247,10 @@ public final class MetalPresenter {
         depthNoWriteState = 0;
         atlasTexture = 0;
         lightmapTexture = 0;
+        if (atlasGlIdRegistered != 0) {
+            TextureUpdateMirror.unregister(atlasGlIdRegistered);
+            atlasGlIdRegistered = 0;
+        }
         if (constants != null) {
             MemoryUtil.memFree(constants);
             constants = null;
@@ -738,24 +745,40 @@ public final class MetalPresenter {
         } catch (Throwable ignored) {
             // Not stitched yet; try again next frame.
         }
-        if (atlasGlId != 0 && (atlasTexture == 0 || frames % 4 == 0)) {
-            int[] size = new int[2];
-            java.nio.ByteBuffer pixels = readGlTexture(atlasGlId, size,
-                    atlasScratch, atlasWidth, atlasHeight);
-            if (pixels != null) {
-                atlasScratch = pixels;
-                if (atlasTexture == 0 || size[0] != atlasWidth
-                        || size[1] != atlasHeight) {
-                    if (atlasTexture != 0) {
-                        MetalBridge.release(atlasTexture);
-                    }
-                    atlasTexture = MetalBridge.createRgbaTexture(size[0], size[1]);
+        // The atlas is read back ONCE; every animation frame afterwards
+        // arrives through the texSubImage seam as a region copy. A full
+        // 8192x8192 modpack atlas is 256 MB per readback -- the load test
+        // measured that alone collapsing the frame rate (§7 lesson 23).
+        if (atlasGlId != 0 && (atlasTexture == 0
+                || TextureUpdateMirror.pollDirty(atlasGlId))) {
+            if (atlasTexture == 0) {
+                int[] size = new int[2];
+                java.nio.ByteBuffer pixels = readGlTexture(atlasGlId, size,
+                        atlasScratch, atlasWidth, atlasHeight);
+                if (pixels != null) {
+                    atlasScratch = pixels;
+                    atlasTexture = MetalBridge.createRgbaTextureMipmapped(
+                            size[0], size[1]);
                     atlasWidth = size[0];
                     atlasHeight = size[1];
+                    MetalBridge.textureUpload(atlasTexture, size[0], size[1],
+                            MemoryUtil.memAddress(pixels));
+                    TextureUpdateMirror.register(atlasGlId, atlasTexture,
+                            size[0], size[1]);
+                    atlasGlIdRegistered = atlasGlId;
+                    MetalBridge.generateMipmaps(atlasTexture);
+                    lastMipRegenFrame = frames;
                 }
-                MetalBridge.textureUpload(atlasTexture, size[0], size[1],
-                        MemoryUtil.memAddress(pixels));
+            } else {
+                atlasMipsDirty = true;
             }
+        }
+        // Mips lag level 0 by up to 20 frames; the visible cost of a stale
+        // mip on an animated sprite is far below a per-frame 8K regen.
+        if (atlasMipsDirty && frames - lastMipRegenFrame >= 20) {
+            MetalBridge.generateMipmaps(atlasTexture);
+            lastMipRegenFrame = frames;
+            atlasMipsDirty = false;
         }
 
         int lightmapGlId = TerrainMirror.lightmapGlIdRaw();

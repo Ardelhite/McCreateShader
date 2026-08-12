@@ -243,6 +243,57 @@ Java_com_novacraftshader_metal_MetalBridge_nCreateRgbaTexture(JNIEnv *, jclass,
     return (jlong)(__bridge_retained void *)texture;
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nCreateRgbaTextureMipmapped(JNIEnv *, jclass,
+                                                                       jlong deviceHandle,
+                                                                       jint width,
+                                                                       jint height) {
+    id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)deviceHandle;
+    MTLTextureDescriptor *descriptor = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                         width:(NSUInteger)width
+                                        height:(NSUInteger)height
+                                     mipmapped:YES];
+    descriptor.storageMode = MTLStorageModeShared;
+    // RenderTarget so generateMipmaps' blit path is unambiguously legal.
+    descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+    id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
+    return (jlong)(__bridge_retained void *)texture;
+}
+
+JNIEXPORT void JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nTextureUploadRegion(JNIEnv *, jclass,
+                                                                jlong textureHandle,
+                                                                jint x, jint y,
+                                                                jint width, jint height,
+                                                                jlong dataAddress,
+                                                                jlong sourceRowBytes) {
+    id<MTLTexture> texture = (__bridge id<MTLTexture>)(void *)textureHandle;
+    [texture replaceRegion:MTLRegionMake2D((NSUInteger)x, (NSUInteger)y,
+                                           (NSUInteger)width, (NSUInteger)height)
+               mipmapLevel:0
+                 withBytes:(const void *)dataAddress
+               bytesPerRow:(NSUInteger)sourceRowBytes];
+}
+
+// Regenerate a texture's mip chain on its own command buffer; fire and
+// forget, ordering against frame command buffers comes from queue order.
+JNIEXPORT void JNICALL
+Java_com_novacraftshader_metal_MetalBridge_nGenerateMipmaps(JNIEnv *, jclass,
+                                                            jlong queueHandle,
+                                                            jlong textureHandle) {
+    @autoreleasepool {
+        id<MTLCommandQueue> queue =
+                (__bridge id<MTLCommandQueue>)(void *)queueHandle;
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+        [blit generateMipmapsForTexture:
+                (__bridge id<MTLTexture>)(void *)textureHandle];
+        [blit endEncoding];
+        [commands commit];
+    }
+}
+
 JNIEXPORT void JNICALL
 Java_com_novacraftshader_metal_MetalBridge_nTextureUpload(JNIEnv *, jclass,
                                                           jlong textureHandle,
@@ -312,7 +363,8 @@ static NSString *const kSodiumShader = @"#include <metal_stdlib>\n"
         "fragment float4 chunk_fragment(VOut in [[stage_in]],\n"
         "        constant PushData &push [[buffer(1)]],\n"
         "        texture2d<float> atlas [[texture(0)]]) {\n"
-        "    constexpr sampler atlasSampler(filter::nearest, address::repeat);\n"
+        "    constexpr sampler atlasSampler(filter::nearest,\n"
+        "            mip_filter::linear, address::repeat);\n"
         "    float4 texel = atlas.sample(atlasSampler, in.uv);\n"
         "    if (texel.a < 0.1) {\n"
         "        discard_fragment();\n"
@@ -412,7 +464,8 @@ static NSString *const kVanillaTerrainShader = @"#include <metal_stdlib>\n"
         "fragment float4 block_fragment(VOut in [[stage_in]],\n"
         "        constant PushData &push [[buffer(1)]],\n"
         "        texture2d<float> atlas [[texture(0)]]) {\n"
-        "    constexpr sampler atlasSampler(filter::nearest, address::repeat);\n"
+        "    constexpr sampler atlasSampler(filter::nearest,\n"
+        "            mip_filter::linear, address::repeat);\n"
         "    float4 texel = atlas.sample(atlasSampler, in.uv);\n"
         "    if (texel.a < 0.1) {\n"
         "        discard_fragment();\n"
@@ -1028,7 +1081,8 @@ static NSString *const kVanillaIcbShader = @"#include <metal_stdlib>\n"
         "}\n"
         "fragment float4 block_fragment_icb(VOut in [[stage_in]],\n"
         "        constant PushData &push [[buffer(1)]]) {\n"
-        "    constexpr sampler atlasSampler(filter::nearest, address::repeat);\n"
+        "    constexpr sampler atlasSampler(filter::nearest,\n"
+        "            mip_filter::linear, address::repeat);\n"
         "    float4 texel = push.atlas.sample(atlasSampler, in.uv);\n"
         "    if (texel.a < 0.1) {\n"
         "        discard_fragment();\n"

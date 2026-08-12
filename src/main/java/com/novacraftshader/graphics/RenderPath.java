@@ -36,6 +36,15 @@ public final class RenderPath {
 
     private static final AtomicLong suppressedCalls = new AtomicLong();
 
+    /**
+     * When set, every GL draw the mirrors already captured is withheld: the
+     * game walks its render loop (visible lists, matrices, mesh uploads all
+     * still happen) but the shadow context stops rasterising the world. This
+     * is the pre-frontend form of "GL 描画を外す" -- the B5 gate's condition
+     * -- and is only meaningful while a replacement backend presents.
+     */
+    private static volatile boolean suppressMirrored;
+
     private RenderPath() {}
 
     /** Called by the mixin plugin, once, before any mixin is applied. */
@@ -64,7 +73,21 @@ public final class RenderPath {
     public static boolean beginSectionLayer(RenderType type) {
         String name = name(type);
         count(name);
-        if (Boolean.TRUE.equals(suppressed.get(name))) {
+        if (suppressMirrored || Boolean.TRUE.equals(suppressed.get(name))) {
+            suppressedCalls.incrementAndGet();
+            return true;
+        }
+        return false;
+    }
+
+    /** Whether mirrored GL draws (terrain, sodium, immediate) are withheld. */
+    public static boolean isMirroredSuppressed() {
+        return suppressMirrored;
+    }
+
+    /** A mirrored sodium/immediate draw is about to run; withhold it? */
+    public static boolean suppressMirroredDraw() {
+        if (suppressMirrored) {
             suppressedCalls.incrementAndGet();
             return true;
         }
@@ -73,6 +96,10 @@ public final class RenderPath {
 
     /** Withhold a pass from Minecraft's renderer, or hand it back. */
     public static synchronized void suppress(String pass, boolean withhold) {
+        if ("mirrored".equals(pass)) {
+            suppressMirrored = withhold;
+            return;
+        }
         if (withhold) {
             suppressed.put(pass, true);
         } else {

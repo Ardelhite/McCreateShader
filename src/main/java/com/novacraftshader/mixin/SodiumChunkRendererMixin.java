@@ -70,12 +70,16 @@ public abstract class SodiumChunkRendererMixin {
                 (region.getOriginZ() - camera.intZ) - camera.fracZ);
     }
 
-    @Inject(method = "executeDrawBatch", at = @At("HEAD"), remap = false)
+    @Inject(method = "executeDrawBatch", at = @At("HEAD"), remap = false,
+            cancellable = true)
     private static void novacraftshader$captureBatch(CommandList commandList,
                                                      GlTessellation tessellation,
                                                      MultiDrawBatch batch,
                                                      CallbackInfo ci) {
         SodiumTerrainMirror.captureBatch(batch.size,
                 batch.pElementCount, batch.pElementPointer, batch.pBaseVertex);
+        if (com.novacraftshader.graphics.RenderPath.suppressMirroredDraw()) {
+            ci.cancel();
+        }
     }
 }

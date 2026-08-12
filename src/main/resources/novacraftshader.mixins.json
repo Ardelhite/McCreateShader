@@ -14,7 +14,8 @@
     "BufferUploaderMixin",
     "SodiumChunkRendererMixin",
     "SodiumStagingBufferMixin",
-    "SodiumCommandListMixin"
+    "SodiumCommandListMixin",
+    "GlStateManagerMixin"
   ],
   "injectors": {
     "defaultRequire": 1
